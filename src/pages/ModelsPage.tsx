@@ -1,0 +1,493 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Brain,
+  BrainCircuit,
+  Compass,
+  Layers,
+  Search,
+  Trash2,
+} from '../components/ShuQianIcons';
+import { MemoryStudioSection } from '../components/MemoryStudioSection';
+import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
+import { SpeakButton } from '../components/SpeakButton';
+import { getDict } from '../core/i18n/translations';
+import { inferStudyContextLang, isForeignLanguageStudy } from '../core/speech/tts';
+import { useStore } from '../core/store/store';
+import { MentalModelCard, TeachingBlock } from '../core/types';
+
+export interface ModelsPageProps {
+  initialTab?: 'models' | 'memory';
+  onOpenQuestion?: (materialId: string, questionId: string) => void;
+  onOpenExplore?: (topicId: string, lessonId?: string) => void;
+}
+
+type ModelCategoryFilter = 'all' | 'visual' | 'question' | 'explore';
+
+export const ModelsPage: React.FC<ModelsPageProps> = ({
+  initialTab = 'models',
+  onOpenQuestion,
+  onOpenExplore,
+}) => {
+  const { db, deleteMentalModel } = useStore();
+  const t = getDict(db.settings.appearance.language);
+  const [section, setSection] = useState<'models' | 'memory'>(initialTab);
+  const [filter, setFilter] = useState<ModelCategoryFilter>('all');
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (initialTab) setSection(initialTab);
+  }, [initialTab]);
+
+  const sorted = useMemo(
+    () => [...db.mentalModels].sort((a, b) => b.createdAt - a.createdAt),
+    [db.mentalModels]
+  );
+
+  const counts = useMemo(() => {
+    let visual = 0;
+    let question = 0;
+    let explore = 0;
+    for (const m of sorted) {
+      if (m.kind === 'question') question++;
+      else if (m.kind === 'explore-stage' || m.kind === 'explore-lesson') explore++;
+      else visual++;
+    }
+    return { all: sorted.length, visual, question, explore };
+  }, [sorted]);
+
+  const visibleModels = useMemo(() => {
+    const byCat =
+      filter === 'all'
+        ? sorted
+        : filter === 'question'
+          ? sorted.filter((m) => m.kind === 'question')
+          : filter === 'explore'
+            ? sorted.filter((m) => m.kind === 'explore-stage' || m.kind === 'explore-lesson')
+            : sorted.filter((m) => m.kind === 'draw' || m.kind === 'steps' || m.kind === 'formula');
+    const q = query.trim().toLowerCase();
+    if (!q) return byCat;
+    return byCat.filter((m) =>
+      [m.title, m.subject, m.summary, m.keyTakeaway, m.questionStem]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [sorted, filter, query]);
+
+  const toViewBlock = (model: MentalModelCard): TeachingBlock | null => {
+    if (model.kind === 'steps' && model.svg) {
+      return {
+        t: 'view',
+        kind: 'steps',
+        title: model.title,
+        alt: model.summary,
+        steps: model.steps || [],
+        svg: model.svg,
+      };
+    }
+    if (model.kind === 'draw' && model.svg) {
+      return {
+        t: 'view',
+        kind: 'draw',
+        title: model.title,
+        alt: model.summary,
+        svg: model.svg,
+      };
+    }
+    if (model.kind === 'formula' && model.formulaTex) {
+      return {
+        t: 'view',
+        kind: 'formula',
+        title: model.title,
+        tex: model.formulaTex,
+        parts: model.formulaParts || [],
+        read: model.formulaRead || model.summary,
+      };
+    }
+    return null;
+  };
+
+  const kindLabel = (kind: MentalModelCard['kind']) => {
+    if (kind === 'question') return '书桌原题';
+    if (kind === 'explore-stage') return '探索阶段';
+    if (kind === 'explore-lesson') return '探索微课';
+    if (kind === 'formula') return '核心公式';
+    return '思维图解';
+  };
+
+  const canJumpQuestion = (m: MentalModelCard) =>
+    Boolean(
+      onOpenQuestion &&
+        m.sourceMaterialId &&
+        m.sourceQuestionId &&
+        db.materials.some(
+          (mat) =>
+            mat.id === m.sourceMaterialId && mat.questions.some((q) => q.id === m.sourceQuestionId)
+        )
+    );
+
+  const canJumpExplore = (m: MentalModelCard) =>
+    Boolean(
+      onOpenExplore &&
+        m.sourceExploreTopicId &&
+        db.explorations.some((ex) => ex.id === m.sourceExploreTopicId)
+    );
+
+  return (
+    <div className="wl-scroll-page">
+      <div className="wl-container">
+        <div className="wl-hero" style={{ padding: '20px 24px', marginBottom: 16 }}>
+          <div>
+            <h1 style={{ fontSize: 21, display: 'flex', alignItems: 'center', gap: 9 }}>
+              <BrainCircuit size={22} color="var(--ok)" />
+              <span>思维模型与学习记忆</span>
+            </h1>
+            <p>
+              管理收藏的思维图解、重点原题与课程阶段，并随时查阅舒芊为你记下的知识底细。
+            </p>
+          </div>
+
+          <div className="wl-seg-group" role="tablist" aria-label="思维模型主分类">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'models'}
+              className={`wl-seg-btn ${section === 'models' ? 'active' : ''}`}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px' }}
+              onClick={() => setSection('models')}
+            >
+              <BrainCircuit size={14} />
+              <span>收藏夹 ({sorted.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'memory'}
+              className={`wl-seg-btn ${section === 'memory' ? 'active' : ''}`}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px' }}
+              onClick={() => setSection('memory')}
+            >
+              <Brain size={14} />
+              <span>学习记忆 ({db.learnerMemories?.length || 0})</span>
+            </button>
+          </div>
+        </div>
+
+        {section === 'memory' ? (
+          <MemoryStudioSection
+            embedded
+            onOpenQuestion={onOpenQuestion}
+            onOpenExplore={onOpenExplore}
+          />
+        ) : (
+        <>
+        {/* Category Filter Tabs + Quick Search */}
+        {sorted.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
+            <div className="wl-subtabs" role="tablist" aria-label="收藏分类筛选">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'all'}
+                className={`wl-subtab ${filter === 'all' ? 'active' : ''}`}
+                onClick={() => setFilter('all')}
+              >
+                <Layers size={14} />
+                <span>全部收藏 ({counts.all})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'visual'}
+                className={`wl-subtab ${filter === 'visual' ? 'active' : ''}`}
+                onClick={() => setFilter('visual')}
+              >
+                <BrainCircuit size={14} />
+                <span>图解与公式 ({counts.visual})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'question'}
+                className={`wl-subtab ${filter === 'question' ? 'active' : ''}`}
+                onClick={() => setFilter('question')}
+              >
+                <BookOpen size={14} />
+                <span>书桌题目 ({counts.question})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={filter === 'explore'}
+                className={`wl-subtab ${filter === 'explore' ? 'active' : ''}`}
+                onClick={() => setFilter('explore')}
+              >
+                <Compass size={14} />
+                <span>探索阶段 / 课程 ({counts.explore})</span>
+              </button>
+            </div>
+
+            <div style={{ position: 'relative', flex: '0 1 250px', minWidth: 180 }}>
+              <Search
+                size={14}
+                style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--ink-3)', pointerEvents: 'none' }}
+              />
+              <input
+                className="wl-input"
+                style={{ padding: '7px 12px 7px 32px', fontSize: '0.86rem' }}
+                placeholder="检索已收藏的图解、题目或课程…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
+
+        {sorted.length === 0 ? (
+          <div className="wl-card" style={{ padding: 42, textAlign: 'center', color: 'var(--ink-2)' }}>
+            {t.modelsEmpty}
+          </div>
+        ) : visibleModels.length === 0 ? (
+          <div className="wl-card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-2)' }}>
+            这个分类下暂时还没有收藏。在书桌讲题页点击「收藏本题」、在自由探索侧栏点击阶段旁的「收藏阶段」，或点击图解卡片上的「收进思维模型」即可收录到这里。
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {visibleModels.map((model) => {
+              const block = toViewBlock(model);
+              const jumpQ = canJumpQuestion(model);
+              const jumpEx = canJumpExplore(model);
+              const speechText =
+                model.kind === 'question'
+                  ? [model.questionStem, ...(model.questionOptions || []), model.keyTakeaway].filter(Boolean).join('。')
+                  : model.kind === 'explore-stage'
+                    ? [
+                        model.title,
+                        model.stageGoal || model.summary,
+                        ...(model.stageLessons || []).map((l) => `${l.title}：${l.brief}`),
+                      ]
+                        .filter(Boolean)
+                        .join('。')
+                    : [model.title, model.summary, model.keyTakeaway].filter(Boolean).join('。');
+
+              return (
+                <section
+                  key={model.id}
+                  className="wl-card wl-model-card"
+                  style={{
+                    padding: '20px 22px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 14,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="wl-tag accent">{kindLabel(model.kind)}</span>
+                      <span className="wl-tag ok">{model.subject}</span>
+                      <strong style={{ fontSize: 16.5 }}>{model.title}</strong>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      {(() => {
+                        const modelLang = inferStudyContextLang(model.subject, model.title, model.summary);
+                        return isForeignLanguageStudy(modelLang) ? (
+                          <SpeakButton
+                            id={`model-${model.id}`}
+                            text={speechText}
+                            overrideLang={modelLang}
+                            contextLang={modelLang}
+                            label="朗读外语"
+                          />
+                        ) : null;
+                      })()}
+                      {jumpQ && (
+                        <button
+                          type="button"
+                          className="wl-btn wl-btn-soft wl-btn-sm"
+                          onClick={() => onOpenQuestion?.(model.sourceMaterialId!, model.sourceQuestionId!)}
+                        >
+                          <span>回到书桌原题</span>
+                          <ArrowUpRight size={14} />
+                        </button>
+                      )}
+                      {jumpEx && (
+                        <button
+                          type="button"
+                          className="wl-btn wl-btn-soft wl-btn-sm"
+                          onClick={() => onOpenExplore?.(model.sourceExploreTopicId!, model.sourceLessonId)}
+                        >
+                          <span>{model.kind === 'explore-stage' ? '回到此探索阶段' : '回到本节微课'}</span>
+                          <ArrowUpRight size={14} />
+                        </button>
+                      )}
+                      <button
+                        className="wl-win-btn"
+                        title="移出模型库"
+                        onClick={() => deleteMentalModel(model.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Visual Model Preview */}
+                  {block && (
+                    <>
+                      <p style={{ margin: 0, fontSize: 14, color: 'var(--ink-2)' }}>
+                        <MathInline text={model.summary} />
+                      </p>
+                      <RichBlock block={block} />
+                    </>
+                  )}
+
+                  {/* Bookmarked Desk Question Snapshot */}
+                  {model.kind === 'question' && (
+                    <div
+                      style={{
+                        padding: '15px 18px',
+                        borderRadius: 14,
+                        background: 'var(--card-bg-sub)',
+                        border: '1px solid var(--rule-soft)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ fontSize: '0.98rem', lineHeight: 1.75, color: 'var(--ink)' }}>
+                        <MathMarkdown content={model.questionStem || model.summary} />
+                      </div>
+                      {model.questionOptions && model.questionOptions.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {model.questionOptions.map((opt, idx) => (
+                            <div
+                              key={idx}
+                              style={{
+                                padding: '7px 12px',
+                                borderRadius: 10,
+                                background: 'var(--card-bg-control)',
+                                border: '1px solid var(--rule-soft)',
+                                fontSize: '0.92rem',
+                              }}
+                            >
+                              <MathMarkdown content={opt} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {model.keyTakeaway && (
+                        <div
+                          style={{
+                            padding: '9px 12px',
+                            borderRadius: 10,
+                            background: 'var(--accent-soft)',
+                            border: '1px solid var(--accent-border)',
+                            fontSize: '0.88rem',
+                            color: 'var(--ink)',
+                          }}
+                        >
+                          <strong style={{ color: 'var(--accent-hover)' }}>核心要点：</strong>
+                          <MathInline text={model.keyTakeaway} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bookmarked Free Exploration Stage Snapshot */}
+                  {model.kind === 'explore-stage' && (
+                    <div
+                      style={{
+                        padding: '15px 18px',
+                        borderRadius: 14,
+                        background: 'var(--card-bg-sub)',
+                        border: '1px solid var(--rule-soft)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      {(model.stageGoal || model.summary) && (
+                        <p style={{ margin: 0, fontSize: '0.93rem', color: 'var(--ink-2)', lineHeight: 1.65 }}>
+                          <MathInline text={model.stageGoal || model.summary} />
+                        </p>
+                      )}
+                      {model.stageLessons && model.stageLessons.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                          {model.stageLessons.map((ls) => (
+                            <div
+                              key={ls.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                                padding: '9px 13px',
+                                borderRadius: 11,
+                                background: 'var(--card-bg-control)',
+                                border: '1px solid var(--rule-soft)',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{ls.title}</div>
+                                {ls.brief && (
+                                  <div style={{ fontSize: '0.82rem', color: 'var(--ink-2)', marginTop: 2 }}>{ls.brief}</div>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                                <span className={`wl-tag ${ls.status === 'completed' ? 'ok' : ls.status === 'learning' ? 'warn' : ''}`}>
+                                  {ls.status === 'completed' ? '✓ 已完成' : ls.status === 'learning' ? '进行中' : '未开始'}
+                                </span>
+                                {jumpEx && (
+                                  <button
+                                    type="button"
+                                    className="wl-btn wl-btn-ghost wl-btn-xs"
+                                    onClick={() => onOpenExplore?.(model.sourceExploreTopicId!, ls.id)}
+                                  >
+                                    打开本节 →
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bookmarked Explore Lesson Snapshot */}
+                  {model.kind === 'explore-lesson' && (
+                    <div
+                      style={{
+                        padding: '14px 16px',
+                        borderRadius: 14,
+                        background: 'var(--card-bg-sub)',
+                        border: '1px solid var(--rule-soft)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <p style={{ margin: 0, fontSize: '0.95rem', color: 'var(--ink)', lineHeight: 1.7 }}>{model.summary}</p>
+                      {model.keyTakeaway && (
+                        <div style={{ fontSize: '0.88rem', color: 'var(--ink-2)', lineHeight: 1.6 }}>
+                          <strong>本节小结：</strong>
+                          {model.keyTakeaway}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                </section>
+              );
+            })}
+          </div>
+        )}
+        </>
+        )}
+      </div>
+    </div>
+  );
+};

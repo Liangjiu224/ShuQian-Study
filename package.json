@@ -1,0 +1,78 @@
+{
+  "name": "warmlamp-study",
+  "productName": "舒芊",
+  "version": "2.9.0",
+  "description": "面向学生群体的简约治愈风 AI 视觉苏格拉底伴学软件",
+  "main": "dist-electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:web && npm run build:electron",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "pack:dir": "npm run build && electron-builder --win --dir",
+    "build:installer": "node installer/build-installer.mjs",
+    "cap:sync": "npm run build:web && npx cap sync android",
+    "build:android": "node scripts/build-android.mjs"
+  },
+  "dependencies": {
+    "@capacitor/app": "^7.1.0",
+    "@capacitor/core": "^7.4.0",
+    "@capacitor/status-bar": "^7.0.2",
+    "dompurify": "^3.2.5",
+    "katex": "^0.16.22",
+    "lucide-react": "^0.511.0",
+    "mammoth": "^1.9.0",
+    "marked": "^15.0.12",
+    "pdfjs-dist": "^4.10.38",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sherpa-onnx-node": "^2.0.3",
+    "tesseract.js": "^6.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.4.0",
+    "@capacitor/cli": "^7.4.0",
+    "@types/dompurify": "^3.0.5",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^35.2.2",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  },
+  "build": {
+    "appId": "com.warmlamp.study",
+    "productName": "ShuQian",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build-assets/**/*",
+      "node_modules/sherpa-onnx-node/**/*",
+      "node_modules/sherpa-onnx-win-x64/**/*",
+      "!node_modules/@capacitor/*/android/**/*",
+      "!node_modules/@capacitor/*/ios/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-node/**/*",
+      "node_modules/sherpa-onnx-win-x64/**/*"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build-assets/icon.ico"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Web & Electron build outputs
+dist/
+dist-electron/
+release/
+
+# Installers, binaries & signing keys
+*.exe
+*.msi
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Android local / generated artifacts (complementing android/.gitignore)
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/release/

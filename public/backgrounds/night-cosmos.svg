@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="skyBase" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1324" />
+      <stop offset="48%" stop-color="#141D36" />
+      <stop offset="100%" stop-color="#0F172B" />
+    </linearGradient>
+    <radialGradient id="centerSoft" cx="46%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#1B2848" stop-opacity="0.72" />
+      <stop offset="70%" stop-color="#131C34" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0D1324" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nebulaA" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#5E74B4" stop-opacity="0.26" />
+      <stop offset="55%" stop-color="#3C4E86" stop-opacity="0.11" />
+      <stop offset="100%" stop-color="#141D36" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nebulaGold" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E4C886" stop-opacity="0.24" />
+      <stop offset="50%" stop-color="#B99E68" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#141D36" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nebulaViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#6B5E9E" stop-opacity="0.22" />
+      <stop offset="60%" stop-color="#3E3A6C" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0F172B" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cloudFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2A3A63" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#17223E" stop-opacity="0.18" />
+    </linearGradient>
+    <linearGradient id="shootGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F1D99C" stop-opacity="0" />
+      <stop offset="75%" stop-color="#E7CF94" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#FFF5D6" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="ridgeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1B2746" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#0D1324" stop-opacity="0.95" />
+    </linearGradient>
+    <filter id="softBlur" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="24" />
+    </filter>
+    <filter id="glowTiny" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="1.4" result="b" />
+      <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Deep restful twilight-indigo sky -->
+  <rect width="1920" height="1080" fill="url(#skyBase)" />
+  <rect width="1920" height="1080" fill="url(#centerSoft)" />
+
+  <!-- Dreamy soft atmospheric nebula washes framing perimeter -->
+  <ellipse cx="1640" cy="240" rx="460" ry="340" fill="url(#nebulaGold)" filter="url(#softBlur)" />
+  <ellipse cx="1740" cy="680" rx="420" ry="360" fill="url(#nebulaA)" filter="url(#softBlur)" />
+  <ellipse cx="220" cy="220" rx="400" ry="300" fill="url(#nebulaViolet)" filter="url(#softBlur)" />
+  <ellipse cx="260" cy="880" rx="460" ry="320" fill="url(#nebulaA)" filter="url(#softBlur)" />
+  <ellipse cx="1050" cy="1040" rx="580" ry="200" fill="url(#nebulaViolet)" filter="url(#softBlur)" />
+
+  <!-- Upper-Right Celestial Astrolabe Arcs & Crescent Moon -->
+  <g stroke="#9FBCEB" stroke-linecap="round" opacity="0.82">
+    <circle cx="1690" cy="220" r="245" stroke-width="1.5" stroke-dasharray="6 10" />
+    <circle cx="1690" cy="220" r="192" stroke-width="1.35" opacity="0.9" />
+    <circle cx="1690" cy="220" r="315" stroke-width="1.15" stroke-dasharray="2 12" opacity="0.68" />
+    <path d="M1340 60 A440 440 0 0 0 1895 540" stroke-width="1.35" stroke-dasharray="4 9" opacity="0.76" />
+    <!-- Astrolabe degree ticks -->
+    <line x1="1690" y1="18" x2="1690" y2="34" stroke-width="1.35" />
+    <line x1="1488" y1="220" x2="1504" y2="220" stroke-width="1.35" />
+    <line x1="1548" y1="78" x2="1560" y2="90" stroke-width="1.25" />
+    <line x1="1548" y1="362" x2="1560" y2="350" stroke-width="1.25" />
+  </g>
+
+  <!-- Line-art Crescent Moon nestled in twilight clouds -->
+  <g transform="translate(1690 218)">
+    <path d="M18 -86 A88 88 0 1 0 78 66 A70 70 0 1 1 18 -86 Z" fill="#F3DC9E" fill-opacity="0.26" stroke="#F0D898" stroke-width="2.4" filter="url(#glowTiny)" />
+    <path d="M12 -74 A76 76 0 1 0 64 56" stroke="#FAF0CA" stroke-width="1.2" stroke-dasharray="3 6" opacity="0.82" />
+  </g>
+
+  <!-- Soft storybook lined twilight clouds (upper-right) -->
+  <g fill="url(#cloudFill)" stroke="#7F9CCE" stroke-width="1.4" stroke-linecap="round">
+    <path d="M1480 318 C1496 286, 1538 278, 1564 294 C1582 268, 1632 262, 1664 286 C1692 274, 1736 282, 1754 308 C1788 304, 1824 322, 1834 348 L1462 348 C1462 332, 1469 323, 1480 318 Z" opacity="0.88" />
+    <path d="M1610 374 C1630 352, 1666 348, 1692 362 C1712 344, 1756 344, 1780 364 C1806 358, 1844 368, 1860 392 L1594 392 C1596 382, 1602 377, 1610 374 Z" opacity="0.75" />
+    <path d="M1445 360 Q1525 352 1605 364" fill="none" stroke-width="1" opacity="0.52" />
+  </g>
+
+  <!-- Minimalist Ringed Planet (Saturn) along right margin -->
+  <g transform="translate(1748 648) rotate(-18)">
+    <!-- Back half of ring -->
+    <path d="M-92 0 A92 26 0 0 1 92 0" stroke="#9AB5E2" stroke-width="1.5" opacity="0.55" />
+    <path d="M-112 0 A112 32 0 0 1 112 0" stroke="#D9C189" stroke-width="1.1" stroke-dasharray="4 6" opacity="0.55" />
+    <!-- Planet sphere -->
+    <circle cx="0" cy="0" r="46" fill="#1D2B4C" stroke="#B6CBEB" stroke-width="1.8" />
+    <path d="M-43 -12 Q0 -2 43 -12" stroke="#89A6D6" stroke-width="1.1" opacity="0.65" />
+    <path d="M-45 8 Q0 18 45 8" stroke="#D9C189" stroke-width="1" opacity="0.58" />
+    <!-- Front half of ring -->
+    <path d="M-92 0 A92 26 0 0 0 92 0" stroke="#E8D29B" stroke-width="1.8" />
+    <path d="M-112 0 A112 32 0 0 0 112 0" stroke="#9AB5E2" stroke-width="1.1" stroke-dasharray="5 7" opacity="0.75" />
+    <!-- Tiny companion moon -->
+    <circle cx="-116" cy="-26" r="5" fill="#233459" stroke="#E5CE96" stroke-width="1.2" />
+  </g>
+
+  <!-- Upper-Left Constellation & Graceful Shooting Star -->
+  <g stroke="#8AA7DA" stroke-width="1.2" stroke-linecap="round">
+    <!-- Cassiopeia-inspired delicate W constellation -->
+    <polyline points="84,180 156,142 228,196 294,132 362,168" stroke-dasharray="3 5" opacity="0.68" />
+    <circle cx="84" cy="180" r="3.2" fill="#F2DCA3" stroke="none" />
+    <circle cx="156" cy="142" r="4.2" fill="#FFF3D2" stroke="none" />
+    <circle cx="228" cy="196" r="3.4" fill="#B9D2F6" stroke="none" />
+    <circle cx="294" cy="132" r="4" fill="#F2DCA3" stroke="none" />
+    <circle cx="362" cy="168" r="2.8" fill="#B9D2F6" stroke="none" />
+    <!-- Shooting star arc -->
+    <path d="M148 310 Q255 256 382 222" stroke="url(#shootGrad)" stroke-width="2" />
+    <path d="M382 222 l-8 -2 l8 -2 l2 -8 l2 8 l8 2 l-8 2 l-2 8 z" fill="#FFF6DC" stroke="none" />
+  </g>
+
+  <!-- Lower-Left Star Chart & Soft Cloud Bank -->
+  <g stroke="#86A4D8" stroke-width="1.15" stroke-linecap="round">
+    <polyline points="72,728 148,686 218,742 184,824 96,808 72,728" opacity="0.56" />
+    <line x1="218" y1="742" x2="294" y2="788" stroke-dasharray="3 6" opacity="0.52" />
+    <circle cx="72" cy="728" r="3.5" fill="#EBD39A" stroke="none" />
+    <circle cx="148" cy="686" r="3" fill="#B6D0F5" stroke="none" />
+    <circle cx="218" cy="742" r="4.2" fill="#FFF2CE" stroke="none" />
+    <circle cx="184" cy="824" r="3" fill="#EBD39A" stroke="none" />
+    <circle cx="96" cy="808" r="2.8" fill="#B6D0F5" stroke="none" />
+    <circle cx="294" cy="788" r="3.4" fill="#EBD39A" stroke="none" />
+  </g>
+
+  <!-- Soft twilight cloud puffs along bottom-left & bottom-right -->
+  <g fill="url(#cloudFill)" stroke="#7B98CA" stroke-width="1.35" stroke-linecap="round">
+    <path d="M-20 946 C18 906, 78 900, 114 924 C144 892, 206 892, 242 924 C282 912, 330 924, 356 958 L356 1080 L-20 1080 Z" opacity="0.82" />
+    <path d="M1500 960 C1536 926, 1592 920, 1628 942 C1660 906, 1726 902, 1766 932 C1806 914, 1874 920, 1930 956 L1930 1080 L1480 1080 Z" opacity="0.82" />
+  </g>
+
+  <!-- Subtle distant twilight horizon ridge along very bottom -->
+  <path d="M0 1038 Q220 996 420 1024 T860 1032 T1340 1018 T1720 1002 L1920 1022 L1920 1080 L0 1080 Z" fill="url(#ridgeGrad)" stroke="#6B86B8" stroke-width="1.1" opacity="0.72" />
+
+  <!-- Perimeter 4-point sparkles & fine scattered starfield (keeping center 60% calm) -->
+  <g fill="#F6E4B4">
+    <path d="M1420 148 l-9 -2 l9 -2 l2 -9 l2 9 l9 2 l-9 2 l-2 9 z" opacity="0.88" />
+    <path d="M1818 456 l-7 -1.6 l7 -1.6 l1.6 -7 l1.6 7 l7 1.6 l-7 1.6 l-1.6 7 z" opacity="0.82" />
+    <path d="M116 422 l-8 -1.8 l8 -1.8 l1.8 -8 l1.8 8 l8 1.8 l-8 1.8 l-1.8 8 z" opacity="0.82" />
+    <path d="M1612 812 l-7 -1.6 l7 -1.6 l1.6 -7 l1.6 7 l7 1.6 l-7 1.6 l-1.6 7 z" opacity="0.76" />
+    <path d="M312 886 l-6 -1.4 l6 -1.4 l1.4 -6 l1.4 6 l6 1.4 l-6 1.4 l-1.4 6 z" opacity="0.74" />
+    <path d="M512 92 l-6 -1.4 l6 -1.4 l1.4 -6 l1.4 6 l6 1.4 l-6 1.4 l-1.4 6 z" opacity="0.72" />
+  </g>
+
+  <g fill="#CEDFF9" opacity="0.74">
+    <circle cx="64" cy="96" r="1.8" /><circle cx="192" cy="76" r="1.4" /><circle cx="288" cy="64" r="2" />
+    <circle cx="424" cy="112" r="1.5" /><circle cx="640" cy="58" r="1.6" /><circle cx="884" cy="48" r="1.3" />
+    <circle cx="1120" cy="62" r="1.6" /><circle cx="1296" cy="92" r="1.9" /><circle cx="1496" cy="84" r="1.6" />
+    <circle cx="1836" cy="120" r="2" /><circle cx="1868" cy="272" r="1.6" /><circle cx="1842" cy="534" r="1.5" />
+    <circle cx="1632" cy="472" r="1.8" /><circle cx="1854" cy="792" r="2" /><circle cx="1692" cy="864" r="1.6" />
+    <circle cx="1488" cy="894" r="1.5" /><circle cx="1312" cy="964" r="1.8" /><circle cx="980" cy="988" r="1.4" />
+    <circle cx="612" cy="972" r="1.6" /><circle cx="426" cy="918" r="1.8" /><circle cx="86" cy="564" r="1.8" />
+    <circle cx="144" cy="508" r="1.4" /><circle cx="218" cy="368" r="1.6" /><circle cx="74" cy="296" r="1.5" />
+    <circle cx="242" cy="614" r="1.5" /><circle cx="1552" cy="564" r="1.4" /><circle cx="1776" cy="880" r="1.7" />
+  </g>
+</svg>

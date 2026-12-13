@@ -1,0 +1,471 @@
+import React, { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  FileImage,
+  FileText,
+  Plus,
+  Sparkles,
+  UploadCloud,
+  X,
+} from './ShuQianIcons';
+import { UploadedSourceInput } from '../core/ingest/extractor';
+import { useBackLayer } from '../core/navigation/back-stack';
+import { useStore } from '../core/store/store';
+
+interface UploadModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSubmitSource: (input: UploadedSourceInput) => void;
+  onOpenExploreExample?: () => void;
+}
+
+interface StagedFile {
+  name: string;
+  size: number;
+  mime: string;
+  arrayBuffer: ArrayBuffer;
+}
+
+const NOTE_CHIPS = [
+  '这是试卷/练习题，请优先围绕原题逐题讲透',
+  '我完全零基础，请先从底层概念与语法讲起',
+  '这是我看不懂的代码/案例，想逐行弄懂并学会自己写出来',
+  '我有一定基础，重点帮我梳理难点与易错陷阱',
+];
+
+const ACCEPTED_FILE_TYPES =
+  'image/*,.pdf,.docx,.txt,.md,.java,.py,.js,.ts,.tsx,.jsx,.c,.cpp,.h,.cs,.go,.rs,.html,.css,.sql,.json';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const UploadModal: React.FC<UploadModalProps> = ({
+  open,
+  onClose,
+  onSubmitSource,
+  onOpenExploreExample,
+}) => {
+  const { db } = useStore();
+  const [tab, setTab] = useState<'file' | 'paste'>('file');
+  const [dragOver, setDragOver] = useState(false);
+  const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
+  const [pasteTitle, setPasteTitle] = useState('');
+  const [pasteText, setPasteText] = useState('');
+  const [userNote, setUserNote] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const readVersion = useRef(0);
+  const [fileError, setFileError] = useState('');
+
+  const resetAndClose = () => {
+    readVersion.current++;
+    setFileError('');
+    setStagedFiles([]);
+    setPasteTitle('');
+    setPasteText('');
+    setUserNote('');
+    onClose();
+  };
+
+  useBackLayer(open, resetAndClose, 40);
+
+  if (!open) return null;
+
+  const hasVision =
+    db.settings.visionProvider.enabled &&
+    (db.settings.visionProvider.sameAsMain
+      ? Boolean(db.settings.mainProvider.apiKey)
+      : Boolean(db.settings.visionProvider.apiKey));
+
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const picked = Array.from(files).slice(0, 12);
+    const version = ++readVersion.current;
+    setFileError('');
+    try {
+      const loaded = await Promise.all(
+        picked.map(async (file) => ({
+          name: file.name,
+          size: file.size,
+          mime: file.type || '',
+          arrayBuffer: await file.arrayBuffer(),
+        }))
+      );
+      if (version !== readVersion.current) return;
+      setStagedFiles((prev) => {
+        const seen = new Set(prev.map((f) => `${f.name}::${f.size}`));
+        const merged = [...prev];
+        for (const item of loaded) {
+          const sig = `${item.name}::${item.size}`;
+          if (!seen.has(sig) && merged.length < 12) {
+            seen.add(sig);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+    } catch {
+      if (version === readVersion.current) setFileError('读取文件失败，请确认文件仍可访问后重试。');
+    }
+  };
+
+  const moveStagedFile = (idx: number, delta: -1 | 1) => {
+    setStagedFiles((prev) => {
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const removeStagedFile = (idx: number) => {
+    setStagedFiles((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const canSubmit = tab === 'file' ? stagedFiles.length > 0 : Boolean(pasteText.trim());
+
+  const handleSubmit = () => {
+    const trimmedNote = userNote.trim() || undefined;
+    if (tab === 'file') {
+      if (stagedFiles.length === 0) return;
+      if (stagedFiles.length === 1) {
+        const only = stagedFiles[0];
+        onSubmitSource({
+          name: only.name,
+          mime: only.mime,
+          arrayBuffer: only.arrayBuffer,
+          files: [{ name: only.name, mime: only.mime, arrayBuffer: only.arrayBuffer }],
+          userNote: trimmedNote,
+        });
+      } else {
+        const firstBase = stagedFiles[0].name.replace(/\.[^.]+$/, '') || stagedFiles[0].name;
+        onSubmitSource({
+          name: `${firstBase} 等 ${stagedFiles.length} 份资料`,
+          mime: stagedFiles[0].mime,
+          files: stagedFiles.map(({ name, mime, arrayBuffer }) => ({ name, mime, arrayBuffer })),
+          userNote: trimmedNote,
+        });
+      }
+      resetAndClose();
+      return;
+    }
+    if (!pasteText.trim()) return;
+    onSubmitSource({
+      name: (pasteTitle.trim() || '粘贴学习资料') + '.txt',
+      mime: 'text/plain',
+      textContent: pasteText.trim(),
+      userNote: trimmedNote,
+    });
+    resetAndClose();
+  };
+
+  return (
+    <div className="wl-modal-backdrop" onClick={resetAndClose}>
+      <div className="wl-modal" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+        <div className="wl-modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <UploadCloud size={20} color="var(--accent)" />
+            <strong style={{ fontSize: 16.5 }}>收录新学习资料</strong>
+          </div>
+          <button className="wl-win-btn" onClick={resetAndClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="wl-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 15 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <div className="wl-nav-pills">
+              <button
+                type="button"
+                className={`wl-nav-pill ${tab === 'file' ? 'active' : ''}`}
+                onClick={() => setTab('file')}
+              >
+                <FileImage size={14} />
+                <span>上传文件 / 试卷照片</span>
+              </button>
+              <button
+                type="button"
+                className={`wl-nav-pill ${tab === 'paste' ? 'active' : ''}`}
+                onClick={() => {
+                  readVersion.current++;
+                  setTab('paste');
+                }}
+              >
+                <FileText size={14} />
+                <span>粘贴题目 / 代码文本</span>
+              </button>
+            </div>
+
+            {onOpenExploreExample && (
+              <button
+                type="button"
+                className="wl-btn wl-btn-ghost wl-btn-xs"
+                onClick={() => {
+                  resetAndClose();
+                  onOpenExploreExample();
+                }}
+                title="想拿一段代码或案例系统学一门技能？在自由探索里以实例开课更顺手"
+              >
+                <Compass size={13} />
+                <span>以实例系统学新技能 →</span>
+              </button>
+            )}
+          </div>
+
+          {fileError && (
+            <div role="alert" style={{ color: 'var(--err)', fontSize: 13.5, fontWeight: 600 }}>
+              {fileError}
+            </div>
+          )}
+
+          {tab === 'file' ? (
+            <>
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  void handleFiles(e.dataTransfer.files);
+                }}
+                onClick={() => fileInputRef.current?.click()}
+                style={{
+                  border: `2px dashed ${dragOver || stagedFiles.length > 0 ? 'var(--accent)' : 'var(--rule)'}`,
+                  background: dragOver || stagedFiles.length > 0 ? 'var(--accent-soft)' : 'var(--card-bg-sub)',
+                  borderRadius: 16,
+                  padding: stagedFiles.length > 0 ? '16px 18px' : '28px 22px',
+                  textAlign: 'center',
+                  cursor: 'pointer',
+                  transition: 'all 0.18s ease',
+                }}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_FILE_TYPES}
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    void handleFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                {stagedFiles.length > 0 ? (
+                  <div
+                    style={{ display: 'flex', flexDirection: 'column', gap: 10, textAlign: 'left' }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <CheckCircle2 size={18} color="var(--ok)" />
+                        <strong style={{ fontSize: 14 }}>已选 {stagedFiles.length} 份文件/图片（按顺序合并识题）</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn-soft wl-btn-xs"
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        <Plus size={12} />
+                        <span>继续添加</span>
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 168, overflowY: 'auto' }}>
+                      {stagedFiles.map((f, idx) => (
+                        <div
+                          key={`${f.name}_${f.size}_${idx}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '6px 10px',
+                            borderRadius: 10,
+                            background: 'var(--card-bg)',
+                            border: '1px solid var(--rule-soft)',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                            <span className="wl-tag" style={{ fontSize: 11, flexShrink: 0 }}>{idx + 1}</span>
+                            <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {f.name}
+                            </span>
+                            <span style={{ fontSize: 11.5, color: 'var(--ink-3)', flexShrink: 0 }}>
+                              {formatBytes(f.size)}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                            {stagedFiles.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="wl-win-btn"
+                                  disabled={idx === 0}
+                                  onClick={() => moveStagedFile(idx, -1)}
+                                  title="上移顺序"
+                                >
+                                  <ChevronUp size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="wl-win-btn"
+                                  disabled={idx === stagedFiles.length - 1}
+                                  onClick={() => moveStagedFile(idx, 1)}
+                                  title="下移顺序"
+                                >
+                                  <ChevronDown size={13} />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="wl-win-btn"
+                              onClick={() => removeStagedFile(idx)}
+                              title="移除该文件"
+                            >
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div
+                      style={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: 15,
+                        background: 'var(--accent-soft)',
+                        color: 'var(--accent)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        marginBottom: 10,
+                      }}
+                    >
+                      <UploadCloud size={24} />
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 5 }}>
+                      把多张试卷照片、PDF、Word 或代码文件拖到这里，或点击选择（支持多选）
+                    </div>
+                    <div style={{ fontSize: 12.8, color: 'var(--ink-2)' }}>
+                      支持同时选中多份 <strong>PNG / JPG / WebP</strong>、<strong>PDF</strong>、<strong>Word (.docx)</strong>、<strong>TXT / MD / 代码源文件</strong>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  background: 'var(--card-bg-sub)',
+                  border: '1px solid var(--rule-soft)',
+                  fontSize: 12.6,
+                  color: 'var(--ink-2)',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                }}
+              >
+                <Sparkles size={14} color="var(--accent)" style={{ marginTop: 2, flexShrink: 0 }} />
+                <div>
+                  图片识题通道：
+                  <strong style={{ color: 'var(--ink)' }}>
+                    {db.settings.ocrMode === 'local-ocr-only'
+                      ? '本地免费离线 OCR（无需视觉 API）'
+                      : hasVision
+                        ? '多模态视觉大模型优先 + 本地离线 OCR 兜底'
+                        : '本地免费离线 OCR（未配置视觉 API 时自动接管）'}
+                  </strong>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <input
+                className="wl-input"
+                placeholder="给这份资料起个名字（如：高数极限练习 / Java 零钱兑换代码）"
+                value={pasteTitle}
+                onChange={(e) => setPasteTitle(e.target.value)}
+              />
+              <textarea
+                className="wl-textarea wl-code-textarea"
+                rows={7}
+                placeholder="在这里粘贴试卷练习题、看不懂的课堂笔记或完整代码片段（支持 LaTeX 公式与多行代码）..."
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+              />
+            </div>
+          )}
+
+          {/* User Situation & Teaching Goal Note (Shared for File & Paste) */}
+          <div
+            style={{
+              padding: '13px 15px',
+              borderRadius: 14,
+              background: 'var(--card-bg-sub)',
+              border: '1.5px solid var(--rule-crisp)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 13.8 }}>你的情况与学习需求备注（选填）</strong>
+              <span style={{ fontSize: 12, color: 'var(--ink-2)' }}>
+                有试卷题优先围绕解题；有代码/案例则按备注规划由浅入深学法
+              </span>
+            </div>
+            <textarea
+              className="wl-textarea"
+              rows={3}
+              placeholder="例如：这是段 Java 代码我完全零基础看不懂，想从基础语法学起并最终能自己写出来；或：这是期末真题，帮我重点拆解大题思路..."
+              value={userNote}
+              onChange={(e) => setUserNote(e.target.value)}
+            />
+            <div className="wl-note-chip-row">
+              {NOTE_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  className="wl-note-chip"
+                  onClick={() => setUserNote((prev) => (prev.trim() ? `${prev.trim()}；${chip}` : chip))}
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="wl-btn wl-btn-ghost" onClick={resetAndClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="wl-btn wl-btn-primary"
+              disabled={!canSubmit}
+              onClick={handleSubmit}
+            >
+              <Sparkles size={15} />
+              <span>收录并开始后台解析</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

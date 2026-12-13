@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">舒芊</string>
+    <string name="title_activity_main">舒芊</string>
+    <string name="package_name">com.shuqian.study</string>
+    <string name="custom_url_scheme">com.shuqian.study</string>
+</resources>

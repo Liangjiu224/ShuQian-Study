@@ -1,0 +1,219 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowUp, Maximize2, Square, X } from './ShuQianIcons';
+import { useBackLayer } from '../core/navigation/back-stack';
+
+export interface AutoGrowComposerProps {
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: () => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  disabled?: boolean;
+  canSend?: boolean;
+  streaming?: boolean;
+  onStop?: () => void;
+  stopTitle?: string;
+  sendTitle?: string;
+  compact?: boolean;
+  enableExpandModal?: boolean;
+}
+
+/**
+ * Shared auto-growing composer textarea with scrollable overflow cap (A2) and
+ * an optional expand-to-modal editor for long-form multi-line input on mobile & desktop.
+ */
+export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
+  value,
+  onChange,
+  onSubmit,
+  placeholder,
+  ariaLabel,
+  disabled,
+  canSend,
+  streaming,
+  onStop,
+  stopTitle = '停止生成',
+  sendTitle = '发送',
+  compact = false,
+  enableExpandModal = false,
+}) => {
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const modalTaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const [isMultiLine, setIsMultiLine] = useState(false);
+
+  const resizeTextarea = () => {
+    const el = taRef.current;
+    if (!el) return;
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 720;
+    const maxH = compact ? 96 : isNarrow ? 128 : 180;
+    el.style.height = 'auto';
+    const natural = el.scrollHeight;
+    const nextH = Math.min(natural, maxH);
+    el.style.height = `${nextH}px`;
+    const isOverflow = natural > maxH;
+    el.style.overflowY = isOverflow ? 'auto' : 'hidden';
+    setOverflowing(isOverflow);
+    setIsMultiLine(natural > (compact ? 42 : 54));
+  };
+
+  useLayoutEffect(() => {
+    resizeTextarea();
+  }, [value, compact]);
+
+  useEffect(() => {
+    const onResize = () => resizeTextarea();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [compact]);
+
+  useBackLayer(expanded, () => setExpanded(false), 40);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const timer = window.setTimeout(() => {
+      modalTaRef.current?.focus();
+    }, 40);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [expanded]);
+
+  const allowSend = canSend !== undefined ? canSend : Boolean(value.trim()) && !disabled;
+  const showExpandBtn =
+    enableExpandModal && (overflowing || isMultiLine || value.includes('\n') || value.length >= 36);
+
+  return (
+    <>
+      <div className={`wl-composer ${compact ? 'is-compact' : ''}`}>
+        <textarea
+          ref={taRef}
+          rows={1}
+          aria-label={ariaLabel || placeholder}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (!streaming && allowSend) onSubmit();
+            }
+          }}
+        />
+        {showExpandBtn && (
+          <button
+            type="button"
+            className="wl-composer-expand-btn"
+            aria-label="展开大输入框"
+            title="展开大字多行编辑窗"
+            onClick={() => setExpanded(true)}
+          >
+            <Maximize2 size={14} />
+          </button>
+        )}
+        {streaming ? (
+          <button
+            type="button"
+            className="wl-send-circle stop"
+            style={compact ? { width: 30, height: 30 } : undefined}
+            aria-label={stopTitle}
+            title={stopTitle}
+            onClick={onStop}
+          >
+            <Square size={compact ? 12 : 14} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="wl-send-circle"
+            style={compact ? { width: 30, height: 30 } : undefined}
+            aria-label={sendTitle}
+            title={sendTitle}
+            disabled={!allowSend}
+            onClick={onSubmit}
+          >
+            <ArrowUp size={compact ? 14 : 17} />
+          </button>
+        )}
+      </div>
+
+      {expanded &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="wl-modal-backdrop wl-composer-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="展开编辑输入内容"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setExpanded(false);
+            }}
+          >
+            <div className="wl-modal wl-composer-modal">
+              <div className="wl-modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Maximize2 size={15} color="var(--accent)" />
+                  <strong>长文输入编辑窗</strong>
+                </div>
+                <button
+                  type="button"
+                  className="wl-win-btn"
+                  aria-label="收起编辑窗"
+                  onClick={() => setExpanded(false)}
+                >
+                  <X size={17} />
+                </button>
+              </div>
+              <div className="wl-modal-body wl-composer-modal-body">
+                <textarea
+                  ref={modalTaRef}
+                  className="wl-composer-modal-ta"
+                  placeholder={placeholder}
+                  value={value}
+                  onChange={(e) => onChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (!streaming && allowSend) {
+                        setExpanded(false);
+                        onSubmit();
+                      }
+                    }
+                  }}
+                />
+                <div className="wl-composer-modal-footer">
+                  <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                    已输入 {value.length} 字 · 支持 Ctrl / Cmd + Enter 发送
+                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="wl-btn wl-btn-ghost wl-btn-sm"
+                      onClick={() => setExpanded(false)}
+                    >
+                      收起
+                    </button>
+                    <button
+                      type="button"
+                      className="wl-btn wl-btn-primary wl-btn-sm"
+                      disabled={Boolean(streaming) || !allowSend}
+                      onClick={() => {
+                        setExpanded(false);
+                        onSubmit();
+                      }}
+                    >
+                      <ArrowUp size={14} />
+                      <span>立即发送</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
