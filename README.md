@@ -1,49 +1,179 @@
-# 舒芊 · ShuQian（暖灯伴学 WarmLamp）
+<div align="center">
 
-面向学生与终身学习者的**跨平台 AI 视觉苏格拉底伴学软件**，采用留白书院 8px 栅格设计，支持 Windows 桌面端（Electron）与 Android 移动端（Capacitor）。
+<img src="./public/icon.png" alt="舒芊 ShuQian" width="88" height="88" />
 
-## 下载与使用
+# 舒芊 · ShuQian
 
-普通用户无需配置开发环境，直接前往本仓库的 [**Releases**](https://github.com/Liangjiu224/ShuQian-Study/releases) 页面下载最新 **v3.1.1** 安装包即可：
+**面向中文学习者的跨平台 AI 视觉苏格拉底伴学软件**
 
-- **Windows 桌面版**：`ShuQian-Setup-3.1.1.exe`（原生 WPF 单文件安装程序）
-- **Android 手机版**：`ShuQian-3.1.1-android.apk`（正式签名 APK）
+支持 Windows 桌面端（Electron）与 Android 移动端（Capacitor），采用「留白书院」与「经典手账」双风格设计，把零散提问变成步进拆解、图解对照与长期记忆沉淀。
 
-> **隐私与密钥说明**：软件本身不包含任何内置 API 密钥。首次使用时，请在应用「设置」中填入你自己的模型 API Key（如 DeepSeek、硅基流动、智谱清言、Gemini 或本地 Ollama 等 OpenAI 兼容服务）；所有密钥与学习数据均仅保存在你的本地设备中，跨设备备份导出时也会自动剥离本地密钥。
+<p>
+  <a href="https://github.com/Liangjiu224/ShuQian-Study/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Liangjiu224/ShuQian-Study?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=B86B43" alt="最新版本" />
+  </a>
+  <a href="https://github.com/Liangjiu224/ShuQian-Study/releases">
+    <img src="https://img.shields.io/github/downloads/Liangjiu224/ShuQian-Study/total?style=flat-square&label=%E7%B4%AF%E8%AE%A1%E4%B8%8B%E8%BD%BD&color=5B7A67" alt="累计下载" />
+  </a>
+  <img src="https://img.shields.io/badge/%E6%94%AF%E6%8C%81%E5%B9%B3%E5%8F%B0-Windows%20%7C%20Android-5C6B73?style=flat-square" alt="支持平台" />
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/github/license/Liangjiu224/ShuQian-Study?style=flat-square&label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE&color=6E655E" alt="MIT 开源协议" />
+  </a>
+</p>
 
-## 界面预览
+<p>
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#界面一览">界面一览</a> ·
+  <a href="#它怎么帮你学">学习闭环</a> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#本地开发与构建">本地构建</a> ·
+  <a href="#写在最后">写在最后</a>
+</p>
 
-### 1. 主书桌与资料收录
-留白书院风格的暖色调学习书桌，支持一次性收录多张试卷照片、PDF、Word、代码或纯文本，以等宽数字直观展示学习进度与思维模型本。
+</div>
 
-![主书桌与资料收录](./docs/screenshots/01-home.png)
+---
 
-### 2. 整卷体检报告
-自动识题切分并输出「整卷体检报告」，梳理题型结构、审题策略、难度分布与学习建议，支持 AI 引导与期末速通两种模式。
+## 下载与安装
 
-![整卷体检报告](./docs/screenshots/02-material-diagnostic.png)
+普通用户无需配置开发环境，直接从 [**Releases 页面**](https://github.com/Liangjiu224/ShuQian-Study/releases/latest) 下载当前 **v3.1.2** 安装包即可使用：
 
-### 3. 苏格拉底讲题伴学室（原题对照 + 步进白板 + 划词并行追问）
-左侧固定原题并随步骤高亮对应条件，中间以可翻页的步进 SVG 白板逐微步推进，右侧可随时划词弹出独立概念小卡而不打断主线思路。
+| 平台 | 安装包文件 | 说明 | 直达下载 |
+| :--- | :--- | :--- | :--- |
+| **Windows 桌面版** | `ShuQian-Setup-3.1.2.exe` | 原生 WPF 单文件安装程序，支持自选路径与标准卸载 | [下载 Windows 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.1.2/ShuQian-Setup-3.1.2.exe) |
+| **Android 手机版** | `ShuQian-3.1.2-android.apk` | 正式签名 APK，适配竖屏手势与自定义壁纸 | [下载 Android 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.1.2/ShuQian-3.1.2-android.apk) |
 
-![苏格拉底讲题伴学室](./docs/screenshots/03-study-room.png)
+> [!TIP]
+> **隐私与模型密钥说明**：软件本身不包含任何内置 API 密钥。首次打开后，在「设置 → AI 与语音」填入你自己的 API Key 即可（兼容 DeepSeek、智谱清言免费模型 `glm-4-flash`、硅基流动、魔搭、Gemini、OpenRouter 以及本地 Ollama）。所有密钥与学习记录均仅保存在你的本地设备中，导出跨设备备份时也会自动剥离密钥。
 
-### 4. 思维模型与学习记忆库
-将学通的解题框架与思维图解沉淀进「思维模型库」，支持一键回跳原题或探索微课，并结合记忆曲线随时检索与温习。
+---
 
-![思维模型与学习记忆库](./docs/screenshots/04-thinking-models.png)
+## 界面一览
+
+### 桌面端（Windows）
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-01-home.png" alt="主书桌总览" width="100%" />
+      <br />
+      <strong>主书桌总览</strong>：集中管理试卷资料掌握进度、自由探索足迹与收藏的思维模型。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-02-study-room.png" alt="苏格拉底伴学室" width="100%" />
+      <br />
+      <strong>苏格拉底伴学室</strong>：左栏锁定原题与前置知识点，中栏步进 SVG 白板拆解，右栏随时划词追问与随堂小测。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-03-explore.png" alt="自由探索与来源考据" width="100%" />
+      <br />
+      <strong>自由探索 · 概念漫游</strong>：足迹树串联概念脉络，内嵌图解，右侧划词附带学术来源考据与多平台核验。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-04-chat-dark.png" alt="舒芊对话（深海蓝鲸夜间主题）" width="100%" />
+      <br />
+      <strong>舒芊对话（夜间主题）</strong>：支持多文档与图片共读、结合学习记忆回答、流式「顺着问」追问胶囊及一键转入自由探索。
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>展开查看更多桌面细节（学习记忆库 · 资料收录 · 8 套主题 · 多平台接口）</strong></summary>
+<br />
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-05-memory-dark.png" alt="学习记忆库（夜间星月主题）" width="100%" />
+      <br />
+      <strong>舒芊学习记忆库</strong>：自动追踪「已稳固掌握」与「模糊/易错」知识点，支持手动补充并一键跳回原题现场。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-06-import-modal.png" alt="收录新学习资料" width="100%" />
+      <br />
+      <strong>多格式资料收录</strong>：批量拖拽试卷照片、PDF、Word 与源码，支持视觉大模型优先 + 本地离线 OCR 兜底。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-07-themes.png" alt="外观与字体定制" width="100%" />
+      <br />
+      <strong>双风格与 8 套日/夜主题</strong>：在「经典手账风」与「清爽留白风」间自由切换，支持 8 套主题、8 款护眼字体及透光/字重微调。
+    </td>
+    <td width="50%" valign="top">
+      <img src="./docs/screenshots/desktop-08-api-settings.png" alt="AI 与语音接口配置" width="100%" />
+      <br />
+      <strong>多平台独立存 Key</strong>：主流平台与本地 Ollama 分开记忆密钥，支持一键连通性测试与识题通道选择。
+    </td>
+  </tr>
+</table>
+</details>
+
+### 移动端（Android）
+
+移动端保留完整五栏导航与分层返回手势，并支持**自定义背景壁纸与半透明磨砂卡片调节**（下方截图为自定义壁纸效果）：
+
+<table>
+  <tr>
+    <td width="25%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-01-home.jpg" alt="移动端书桌" width="100%" />
+      <br />
+      <sub><strong>书桌</strong> · 进度与资料</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-02-explore.jpg" alt="移动端自由探索" width="100%" />
+      <br />
+      <sub><strong>自由探索</strong> · 路线与漫游</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-03-chat.jpg" alt="移动端舒芊对话" width="100%" />
+      <br />
+      <sub><strong>对话</strong> · 多文档随口问</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-04-models.jpg" alt="移动端思维模型" width="100%" />
+      <br />
+      <sub><strong>模型</strong> · 收藏与回跳</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 它怎么帮你学
+
+相比传统聊天窗口一次甩出大段晦涩长文，舒芊把「从零学懂一件事」拆成可交互、有记忆、能回溯的学习闭环：
+
+```mermaid
+flowchart LR
+  A["书桌收录资料<br/>试卷照片 / PDF / DOCX / 代码"] --> B["后台切题与整卷体检<br/>题型结构 · 难度 · 建议顺序"]
+  B --> C["苏格拉底伴学室<br/>学前摸底 · 步进白板 · 划词追问"]
+  D["自由探索 / 舒芊对话<br/>系统路线 · 概念漫游 · 多文档共读"] --> C
+  C --> E["费曼复述与变式检验<br/>对照画模型 · 标出误区与漏项"]
+  E --> F["学习记忆库 & 思维模型本<br/>自动记熟/易错 · 一键回跳原题"]
+  F -. "下次讲题按记忆自动跳步或重讲" .-> C
+  F -. "结合记忆回答 / 转入自由探索" .-> D
+```
+
+---
 
 ## 核心特性
 
-1. **五栏清晰架构与全库检索**：按「**书桌 | 自由探索 | 对话 | 思维模型 | 设置**」组织完整学习闭环；桌面端支持 `Ctrl/Cmd + K` 全局搜索资料、题目、探索微课、对话与思维模型，移动端内置分层返回手势。
-2. **资料收录与后台整卷体检（书桌）**：支持上传试卷照片（PNG/JPG/WebP）、PDF（电子版与扫描版）、Word（`.docx`）、源码或纯文本；视觉大模型优先 + 本地免费离线 OCR（`tesseract.js`）兜底，后台自动切题并生成整卷体检报告。
-3. **苏格拉底伴学室（原题锁定 + 步进白板 + 划词追问）**：讲题时原题固定对照、随步骤高亮对应条件；学前摸底自动匹配教法，每回合微步推进并配可翻页 SVG 白板，任意词句均可划词在侧栏展开独立概念小卡。
-4. **自由探索（概念漫游 · 实例研学 · 系统学习路线）**：突破单题框架，围绕任意主题生成横向系统学习路线图或开放概念漫游，支持来源考据与侧栏追问。
-5. **舒芊对话（多文档/多图融合 + 顺着问）**：支持在对话中同时上传多份文档（PDF/DOCX/代码）与图片协同提问，流式回答结束自动生成「顺着问」追问胶囊；支持「结合学习记忆 / 纯聊」切换，并可随时将深度问题一键转入自由探索。
-6. **费曼复述、Markdown 导出与跨设备备份**：遮住原解析用自己的话做费曼复述，AI 绘制「你讲的模型 vs 修正模型」沉淀进思维模型库；支持将题目、探索、对话与模型导出为干净的 Markdown 笔记，并提供跨设备 `.json` 备份与智能合并。
-7. **留白书院 8 套日/夜主题与双端适配**：完整保留 8 套日/夜背景主题（含手机竖版壁纸、透光与显色度自定义、字体字重调节），全站采用统一自绘单色线性 SVG 图标；兼容 DeepSeek、硅基流动、智谱清言、Gemini、OpenRouter 及本地 Ollama。
+1. **五栏清晰架构与全库检索**：按「**书桌 | 自由探索 | 对话 | 思维模型 | 设置**」组织完整学习流程；桌面端支持 `Ctrl/Cmd + K` 全局搜索资料、题目、探索微课、对话与思维模型，移动端支持分层返回手势。
+2. **多格式收录与整卷体检（书桌）**：支持批量上传试卷照片（PNG/JPG/WebP）、PDF（电子版与扫描版）、Word（`.docx`）、代码与纯文本；视觉大模型优先、本地免费离线 OCR（`tesseract.js`）兜底，后台自动切题并生成整卷体检报告，支持「AI 引导」与「期末速通」两种节奏。
+3. **原题锁定 + 步进白板 + 划词并行追问（伴学室）**：讲题时原题固定对照并高亮当前条件；先做简短摸底以匹配起点，每回合只推进一个微步并配可翻页 SVG 图解，遇到陌生词随时划选，在右侧弹出独立概念小卡而不打断主线。
+4. **自由探索（系统路线 · 概念漫游 · 实例研学）**：脱离课本与试卷束缚，围绕任意陌生主题生成横向系统学习路线或自由漫游足迹树，右侧追问支持学术来源考据与多平台交叉检索。
+5. **舒芊对话（多文档/多图融合 + 顺着问）**：可在对话中同时上传多份文档与图片协同提问，流式输出结束后自动给出「顺着问」快捷追问胶囊；支持「结合学习记忆 / 纯聊」切换，聊到值得深挖的主题可一键转入自由探索。
+6. **费曼复述、学习记忆与数据自主掌控**：遮住原解析用自己的话做费曼复述，AI 对比画出「你的模型 vs 修正模型」并沉淀进思维模型库；学习记忆库静默记录掌握度并支持一键回跳原题；支持一键导出干净的 Markdown 笔记，并提供跨设备 `.json` 备份与智能合并。
+7. **高度可定制的护眼界面**：内置「经典手账风」与「清爽留白风」双布局、8 套日/夜主题与 8 款护眼字体，支持上传自定义壁纸、调节卡片透光与显色度；全站采用统一单色线性 SVG 图标与等宽数字排版。
+
+---
 
 ## 本地开发与构建
+
+<details>
+<summary><strong>展开查看开发环境、测试验证与双端打包命令</strong></summary>
 
 前置要求：Node.js 20+（构建 Android 安装包另需 JDK 21 与 Android SDK）。
 
@@ -66,9 +196,24 @@ npm run start
 npm run build:installer
 
 # 同步前端产物并构建 Android Release APK (输出至 release/ShuQian-<version>-android.apk)
-# 若需正式签名，请预先通过环境变量配置 SHUQIAN_KEYSTORE_PATH / SHUQIAN_KEYSTORE_PASS / SHUQIAN_KEY_ALIAS / SHUQIAN_KEY_PASS
+# 若需正式签名，请预先通过环境变量配置：
+# SHUQIAN_KEYSTORE_PATH / SHUQIAN_KEYSTORE_PASS / SHUQIAN_KEY_ALIAS / SHUQIAN_KEY_PASS
 npm run build:android
 ```
+
+</details>
+
+---
+
+## 写在最后
+
+用过传统 AI 聊天软件学东西的人可能都有同感：想靠它由浅入深地学点新东西，其实挺吃力的。AI 不清楚你原本掌握了多少，除非每次都给它写很详细的提示词，否则它通常会直接生成一大篇内容宽泛的长难文。尤其在 AI 快速发展的当下，信息密度越来越高，隔三差五就有新词冒出来，想借着传统对话软件从零到有地学明白一件事，阻力其实不小。
+
+当初动念头做「舒芊」，一来是想顺手解决这个痛点，二来也希望能借助 AI 工具帮正在读高中的妹妹辅导学习——毕竟她的高中成绩一直……你懂的（）
+
+一边用一边改，折腾到最后感觉效果还不错？那就发布一下罢。如果刚好也能帮到你，那就更好了。
+
+---
 
 ## 开源协议
 

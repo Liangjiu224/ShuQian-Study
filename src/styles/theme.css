@@ -4212,6 +4212,9 @@ button:disabled {
   .wl-composer-wrap {
     padding: 6px 10px calc(8px + var(--safe-bottom));
   }
+  .wl-app[data-mobile-immersive='0'] .wl-composer-wrap {
+    padding: 6px 10px;
+  }
   .wl-voice-guide-card {
     padding: 8px 10px;
     gap: 8px;
@@ -6972,22 +6975,22 @@ html[data-ambient='0']::view-transition-new(root) {
   font-weight: 600;
 }
 
-/* F1 C2-C Follow-up Pills */
+/* F1 C2-C Follow-up Pills (inline at bottom of message flow) */
 .wl-chat-followups {
-  max-width: var(--teach-max, 780px);
   width: 100%;
-  margin: 0 auto 8px;
+  margin: -2px 0 6px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
 }
 
 .wl-chat-followups-label {
   font-size: 0.74rem;
   font-weight: 700;
-  color: var(--ink-3);
+  color: var(--ink-2);
   white-space: nowrap;
   flex-shrink: 0;
+  padding-top: 6px;
 }
 
 .wl-chat-followups-scroll {
@@ -6995,19 +6998,15 @@ html[data-ambient='0']::view-transition-new(root) {
   min-width: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 1px;
-}
-
-.wl-chat-followups-scroll::-webkit-scrollbar {
-  display: none;
 }
 
 .wl-chat-followup-pill {
-  flex-shrink: 0;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.35;
   padding: 5px 12px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--rule);
@@ -7033,6 +7032,18 @@ html[data-ambient='0']::view-transition-new(root) {
 .wl-chat-followups-close {
   width: 24px;
   height: 24px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--sheet) 78%, transparent);
+  border: 1px solid var(--rule-soft);
+  color: var(--ink-2);
+}
+
+.wl-chat-followups-close:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .wl-chat-convert-menu {
@@ -7418,8 +7429,92 @@ html[data-ambient='0']::view-transition-new(root) {
   }
 
   .wl-composer.is-unified {
-    padding: 8px 10px;
-    border-radius: 14px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: end;
+    column-gap: 6px;
+    row-gap: 6px;
+    padding: 5px 6px;
+    border-radius: 18px;
+  }
+
+  .wl-composer.is-unified .wl-composer-top {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding: 2px 4px 6px;
+  }
+
+  .wl-composer.is-unified .wl-composer-toolbar {
+    display: contents;
+  }
+
+  .wl-composer.is-unified .wl-composer-toolbar-left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .wl-composer.is-unified .wl-composer-input-row {
+    grid-column: 2;
+    grid-row: 1;
+    align-items: flex-end;
+    gap: 4px;
+    min-height: 32px;
+  }
+
+  .wl-composer.is-unified .wl-composer-toolbar-right {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .wl-composer.is-unified.has-top .wl-composer-toolbar-left,
+  .wl-composer.is-unified.has-top .wl-composer-input-row,
+  .wl-composer.is-unified.has-top .wl-composer-toolbar-right {
+    grid-row: 2;
+  }
+
+  .wl-composer.is-unified .wl-composer-input-row textarea {
+    padding: 5px 2px;
+    line-height: 1.45;
+    max-height: 116px;
+  }
+
+  .wl-composer.is-unified .wl-composer-attach-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 50%;
+    justify-content: center;
+    border-color: var(--rule-soft);
+    background: var(--card-bg-sub);
+  }
+
+  .wl-composer.is-unified .wl-composer-attach-btn span {
+    display: none;
+  }
+
+  .wl-composer.is-unified .wl-send-circle {
+    width: 32px;
+    height: 32px;
+  }
+
+  .wl-chat-followups {
+    gap: 6px;
+    margin: 0 0 6px;
+  }
+
+  .wl-chat-followups-label {
+    font-size: 0.72rem;
+    padding-top: 5px;
+  }
+
+  .wl-chat-followup-pill {
+    padding: 4px 10px;
+    font-size: 0.78rem;
+  }
+
+  .wl-chat-followups-close {
+    width: 26px;
+    height: 26px;
   }
 
   .wl-turn-actions {

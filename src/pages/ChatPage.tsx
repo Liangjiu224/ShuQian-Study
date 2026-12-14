@@ -190,7 +190,26 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       el.scrollTop = el.scrollHeight;
     }
     syncScrollNav();
-  }, [activeChat?.id, activeChat?.messages.length, activeChat?.messages[activeChat.messages.length - 1]?.content]);
+  }, [
+    activeChat?.id,
+    activeChat?.messages.length,
+    activeChat?.messages[activeChat.messages.length - 1]?.content,
+    activeChat?.messages[activeChat.messages.length - 1]?.followUps?.length,
+    streaming,
+  ]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stickBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+      syncScrollNav();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const effectiveUseMemory = activeChat ? activeChat.useMemory !== false : useMemoryDraft;
 
@@ -979,6 +998,48 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                   })
                 )}
 
+                {(() => {
+                  const lastMsg = activeChat?.messages?.[activeChat.messages.length - 1];
+                  const followUps =
+                    !streaming &&
+                    lastMsg &&
+                    lastMsg.role === 'assistant' &&
+                    !lastMsg.streaming &&
+                    dismissedFollowUpMsgId !== lastMsg.id &&
+                    lastMsg.followUps &&
+                    lastMsg.followUps.length > 0
+                      ? lastMsg.followUps
+                      : [];
+                  if (followUps.length === 0) return null;
+                  return (
+                    <div className="wl-chat-followups" role="group" aria-label="顺着问快捷追问">
+                      <span className="wl-chat-followups-label">顺着问</span>
+                      <div className="wl-chat-followups-scroll">
+                        {followUps.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            className="wl-chat-followup-pill"
+                            disabled={!ready || streaming}
+                            onClick={() => void handleSend(q)}
+                          >
+                            {q}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="wl-icon-hit wl-chat-followups-close"
+                        aria-label="收起本轮追问"
+                        title="收起追问建议"
+                        onClick={() => lastMsg && setDismissedFollowUpMsgId(lastMsg.id)}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {errorMsg && (
                   <div className="wl-card" role="alert" style={{ padding: '10px 14px', color: 'var(--err)', fontSize: '0.88rem' }}>
                     {errorMsg}
@@ -1042,48 +1103,6 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               </div>
             )}
 
-            {(() => {
-              const lastMsg = activeChat?.messages?.[activeChat.messages.length - 1];
-              const followUps =
-                !streaming &&
-                lastMsg &&
-                lastMsg.role === 'assistant' &&
-                !lastMsg.streaming &&
-                dismissedFollowUpMsgId !== lastMsg.id &&
-                lastMsg.followUps &&
-                lastMsg.followUps.length > 0
-                  ? lastMsg.followUps
-                  : [];
-              if (followUps.length === 0) return null;
-              return (
-                <div className="wl-chat-followups" role="group" aria-label="顺着问快捷追问">
-                  <span className="wl-chat-followups-label">顺着问</span>
-                  <div className="wl-chat-followups-scroll">
-                    {followUps.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        className="wl-chat-followup-pill"
-                        disabled={!ready || streaming}
-                        onClick={() => void handleSend(q)}
-                      >
-                        {q}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="wl-icon-hit wl-chat-followups-close"
-                    aria-label="收起本轮追问"
-                    title="收起追问建议"
-                    onClick={() => lastMsg && setDismissedFollowUpMsgId(lastMsg.id)}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              );
-            })()}
-
             <input
               ref={fileInputRef}
               type="file"
@@ -1104,6 +1123,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                 onSubmit={() => void handleSend()}
                 ariaLabel="和舒芊聊两句"
                 placeholder="输入问题，或上传 PDF / Word / 代码 / 截图一起聊…"
+                mobilePlaceholder="向舒芊提问，或点左侧附文件…"
                 canSend={
                   ready &&
                   !streaming &&

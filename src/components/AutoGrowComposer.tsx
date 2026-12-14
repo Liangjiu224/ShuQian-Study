@@ -8,6 +8,7 @@ export interface AutoGrowComposerProps {
   onChange: (next: string) => void;
   onSubmit: () => void;
   placeholder?: string;
+  mobilePlaceholder?: string;
   ariaLabel?: string;
   disabled?: boolean;
   canSend?: boolean;
@@ -31,6 +32,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   onChange,
   onSubmit,
   placeholder,
+  mobilePlaceholder,
   ariaLabel,
   disabled,
   canSend,
@@ -48,12 +50,23 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
   const [isMultiLine, setIsMultiLine] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth <= 720
+  );
 
   const resizeTextarea = () => {
     const el = taRef.current;
     if (!el) return;
-    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= 720;
-    const maxH = compact ? 96 : isNarrow ? 128 : 180;
+    const narrow = typeof window !== 'undefined' && window.innerWidth <= 720;
+    if (!value) {
+      // Keep empty textarea strictly single-line even if placeholder text is long.
+      el.style.height = '';
+      el.style.overflowY = 'hidden';
+      setOverflowing(false);
+      setIsMultiLine(false);
+      return;
+    }
+    const maxH = compact ? 96 : narrow ? 116 : 180;
     el.style.height = 'auto';
     const natural = el.scrollHeight;
     const nextH = Math.min(natural, maxH);
@@ -66,13 +79,16 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
 
   useLayoutEffect(() => {
     resizeTextarea();
-  }, [value, compact]);
+  }, [value, compact, isNarrow]);
 
   useEffect(() => {
-    const onResize = () => resizeTextarea();
+    const onResize = () => {
+      setIsNarrow(window.innerWidth <= 720);
+      resizeTextarea();
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [compact]);
+  }, [compact, value]);
 
   useBackLayer(expanded, () => setExpanded(false), 40);
 
@@ -90,6 +106,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   const showExpandBtn =
     enableExpandModal && (overflowing || isMultiLine || value.includes('\n') || value.length >= 36);
   const unified = Boolean(topSlot || bottomLeftSlot);
+  const activePlaceholder = isNarrow && mobilePlaceholder ? mobilePlaceholder : placeholder;
 
   const actionCircle = streaming ? (
     <button
@@ -119,14 +136,16 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   return (
     <>
       {unified ? (
-        <div className={`wl-composer is-unified ${compact ? 'is-compact' : ''}`}>
+        <div
+          className={`wl-composer is-unified ${topSlot ? 'has-top' : ''} ${compact ? 'is-compact' : ''}`}
+        >
           {topSlot && <div className="wl-composer-top">{topSlot}</div>}
           <div className="wl-composer-input-row">
             <textarea
               ref={taRef}
               rows={1}
               aria-label={ariaLabel || placeholder}
-              placeholder={placeholder}
+              placeholder={activePlaceholder}
               value={value}
               onChange={(e) => onChange(e.target.value)}
               onKeyDown={(e) => {
@@ -159,7 +178,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
             ref={taRef}
             rows={1}
             aria-label={ariaLabel || placeholder}
-            placeholder={placeholder}
+            placeholder={activePlaceholder}
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {

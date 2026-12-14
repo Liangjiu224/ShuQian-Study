@@ -82,7 +82,7 @@ namespace WarmLampInstaller
         public const string DisplayName = "舒芊 (ShuQian)";
         public const string ShortName = "舒芊";
         public const string ExeName = "ShuQian.exe";
-        public const string AppVersion = "3.1.1";
+        public const string AppVersion = "3.1.2";
         public const string MagicFooter = "WLMPZIP1";
 
         [STAThread]
