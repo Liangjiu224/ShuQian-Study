@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import { Award, BookmarkCheck, Brain, CheckCircle2, Eye, EyeOff, RefreshCw, Sparkles, X } from './ShuQianIcons';
 import { completeChatOnce, streamChatCompletion } from '../core/ai/client';
 import { extractJsonObject, parseTeachingOutput } from '../core/ai/jsonl-parser';
@@ -427,9 +428,9 @@ export const VerifyModal: React.FC<VerifyModalProps> = ({
                 我会照着你讲的内容画出「你脑子里的模型」，把想偏的标红、漏掉的补成虚线，再画出修正版供你收进「思维模型库」！
               </div>
 
-              <textarea
-                className="wl-textarea"
-                rows={4}
+              <AutoGrowField
+                minRows={3}
+                modalTitle="大字编辑器 · 费曼复述"
                 placeholder={
                   question
                     ? '合上笔记，试着用大白话讲讲：这道题的核心思路是什么？为什么要这样解？需要注意哪个关键条件？'
@@ -437,7 +438,7 @@ export const VerifyModal: React.FC<VerifyModalProps> = ({
                 }
                 disabled={feynmanBusy}
                 value={retellText}
-                onChange={(e) => setRetellText(e.target.value)}
+                onChange={setRetellText}
               />
 
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -583,16 +584,20 @@ export const VerifyModal: React.FC<VerifyModalProps> = ({
                       ))}
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', gap: 10 }}>
-                      <input
-                        className="wl-input"
-                        placeholder="写下你的思路或答案..."
-                        value={quizAnswer}
-                        onChange={(e) => setQuizAnswer(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleSubmitQuizAnswer();
-                        }}
-                      />
+                    <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <AutoGrowField
+                          minRows={1}
+                          submitOnEnter
+                          modalTitle="编辑变式微测回答"
+                          placeholder="写下你的思路或答案..."
+                          value={quizAnswer}
+                          onChange={setQuizAnswer}
+                          onSubmit={() => {
+                            if (quizAnswer.trim() && !quizBusy) handleSubmitQuizAnswer();
+                          }}
+                        />
+                      </div>
                       <button
                         className="wl-btn wl-btn-primary"
                         disabled={!quizAnswer.trim() || quizBusy}

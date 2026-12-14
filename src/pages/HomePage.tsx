@@ -56,17 +56,24 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const countMastered = (mat: StudyMaterial) =>
     mat.questions.filter((q) => q.masteryStatus === 'mastered').length;
+  const totalQuestions = db.materials.reduce((sum, m) => sum + m.questions.length, 0);
+  const totalMastered = db.materials.reduce((sum, m) => sum + countMastered(m), 0);
 
   return (
     <div className="wl-scroll-page">
       <div className="wl-container">
         {isClean4A ? (
           <>
-            {/* 4A Compact 1-Row Hero */}
+            {/* Scheme A Clean Utility Hero */}
             <section className="wl-hero wl-hero-4a">
-              <div>
-                <h1 style={{ fontSize: '1.24rem', margin: '0 0 4px' }}>今天想先攻克哪部分？</h1>
-                <p style={{ fontSize: '0.86rem' }}>支持多张试卷图片 / 多文件一次收录</p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <h1 style={{ fontSize: '1.22rem', margin: 0 }}>书桌资料</h1>
+                  <span className="wl-mono-badge">
+                    {db.materials.length} 份资料 · {String(totalMastered).padStart(2, '0')} / {totalQuestions} 已掌握
+                  </span>
+                </div>
+                <p style={{ fontSize: '0.84rem', margin: 0 }}>支持 PNG / JPG / PDF / Word (.docx) / 源码批量收录</p>
               </div>
               <div className="wl-hero-actions">
                 <button className="wl-btn wl-btn-primary" onClick={onOpenUpload}>
@@ -119,11 +126,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           {mat.pinned && <span className="wl-tag accent">置顶</span>}
                           {mat.status !== 'error' && (
-                            <span className="wl-tag accent">{mat.subject || '综合'}</span>
+                            <span className="wl-tag">{mat.subject || '综合'}</span>
                           )}
-                          {mat.sourceType === 'demo' && <span className="wl-tag warn">互动示范</span>}
+                          {mat.sourceType === 'demo' && <span className="wl-tag">互动示范</span>}
                           {mat.status === 'ready' && (
-                            <span className="wl-tag ok">{total} 题</span>
+                            <span className="wl-tag wl-mono-num">{total} 题</span>
                           )}
                           {mat.status === 'error' && (
                             <span className="wl-tag err">
@@ -132,10 +139,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                           )}
                         </div>
 
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                           <button
                             type="button"
-                            className={`wl-win-btn wl-pin-btn ${mat.pinned ? 'is-pinned' : ''}`}
+                            className={`wl-icon-hit ${mat.pinned ? 'is-pinned' : ''}`}
                             title={mat.pinned ? '取消置顶' : '置顶此资料'}
                             aria-label={mat.pinned ? '取消置顶' : '置顶此资料'}
                             onClick={(e) => {
@@ -143,17 +150,19 @@ export const HomePage: React.FC<HomePageProps> = ({
                               togglePinMaterial(mat.id);
                             }}
                           >
-                            <Pin size={13} />
+                            <Pin size={16} />
                           </button>
                           <button
-                            className="wl-win-btn"
+                            type="button"
+                            className="wl-icon-hit"
                             title={confirmDeleteId === mat.id ? '再点一次确认删除' : '删除资料'}
                             aria-label="删除资料"
                             style={{
-                              color: confirmDeleteId === mat.id ? 'var(--err)' : 'var(--ink-3)',
-                              width: 'auto',
-                              padding: '0 6px',
+                              color: confirmDeleteId === mat.id ? 'var(--err)' : undefined,
+                              width: confirmDeleteId === mat.id ? 'auto' : undefined,
+                              padding: confirmDeleteId === mat.id ? '0 8px' : undefined,
                               fontSize: 12,
+                              fontWeight: 600,
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -165,7 +174,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                               }
                             }}
                           >
-                            {confirmDeleteId === mat.id ? '确认删除' : <Trash2 size={14} />}
+                            {confirmDeleteId === mat.id ? '确认删除' : <Trash2 size={16} />}
                           </button>
                         </div>
                       </div>
@@ -197,7 +206,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                             <div className="wl-progress-fill" style={{ width: `${ratio}%`, background: 'var(--ok)' }} />
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12.5, color: 'var(--ink-3)' }}>
-                            <span>已掌握 {mastered} / {total}</span>
+                            <span className="wl-mono-num">已掌握 {String(mastered).padStart(2, '0')} / {total}</span>
                             <span style={{ color: 'var(--accent)', fontWeight: 700 }}>继续学习 →</span>
                           </div>
                         </div>
@@ -218,9 +227,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                 <div className="wl-section-head" style={{ marginTop: 24 }}>
                   <h2>
                     <Compass size={17} color="var(--accent)" />
-                    <span>{t.exploreFootprints(db.explorations.length)}</span>
+                    <span>自由探索足迹</span>
+                    <span className="wl-section-count">{db.explorations.length}</span>
                   </h2>
-                  <button className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => onOpenExplore()}>
+                  <button className="wl-btn wl-btn-ghost wl-btn-sm wl-nowrap" onClick={() => onOpenExplore()}>
                     {t.enterExploreLobby}
                   </button>
                 </div>
@@ -233,10 +243,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         {topic.pinned && <span className="wl-tag accent">置顶</span>}
-                        <span className="wl-tag accent">
+                        <span className="wl-tag">
                           {topic.mode === 'concept' ? '概念漫游' : topic.mode === 'example' ? '实例研学' : '系统路线'}
                         </span>
-                        {topic.domain && <span className="wl-tag ok">{topic.domain}</span>}
+                        {topic.domain && <span className="wl-tag">{topic.domain}</span>}
                       </div>
                       <div style={{ fontWeight: 700, fontSize: '1.0rem', lineHeight: 1.4 }}>{topic.title}</div>
                       <div
@@ -260,10 +270,11 @@ export const HomePage: React.FC<HomePageProps> = ({
               <>
                 <div className="wl-section-head" style={{ marginTop: 24 }}>
                   <h2>
-                    <Sparkles size={17} color="var(--ok)" />
-                    <span>{t.myModels(db.mentalModels.length)}</span>
+                    <Sparkles size={17} color="var(--accent)" />
+                    <span>思维模型库</span>
+                    <span className="wl-section-count">{db.mentalModels.length}</span>
                   </h2>
-                  <button className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => onOpenModels('models')}>
+                  <button className="wl-btn wl-btn-ghost wl-btn-sm wl-nowrap" onClick={() => onOpenModels('models')}>
                     {t.viewAll}
                   </button>
                 </div>
@@ -275,7 +286,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       onClick={() => onOpenModels('models')}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span className="wl-tag ok">{model.subject}</span>
+                        <span className="wl-tag">{model.subject}</span>
                         <span className="wl-tag">
                           {model.kind === 'question'
                             ? '书桌原题'
@@ -390,10 +401,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                       <button
                         type="button"
-                        className={`wl-win-btn wl-pin-btn ${mat.pinned ? 'is-pinned' : ''}`}
+                        className={`wl-icon-hit ${mat.pinned ? 'is-pinned' : ''}`}
                         title={mat.pinned ? '取消置顶' : '置顶此资料'}
                         aria-label={mat.pinned ? '取消置顶' : '置顶此资料'}
                         onClick={(e) => {
@@ -401,16 +412,18 @@ export const HomePage: React.FC<HomePageProps> = ({
                           togglePinMaterial(mat.id);
                         }}
                       >
-                        <Pin size={13} />
+                        <Pin size={16} />
                       </button>
                       <button
-                        className="wl-win-btn"
+                        type="button"
+                        className="wl-icon-hit"
                         title={confirmDeleteId === mat.id ? '再点一次确认删除' : '删除资料'}
                         style={{
-                          color: confirmDeleteId === mat.id ? 'var(--err)' : 'var(--ink-3)',
-                          width: 'auto',
-                          padding: '0 6px',
+                          color: confirmDeleteId === mat.id ? 'var(--err)' : undefined,
+                          width: confirmDeleteId === mat.id ? 'auto' : undefined,
+                          padding: confirmDeleteId === mat.id ? '0 8px' : undefined,
                           fontSize: 12,
+                          fontWeight: 600,
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -422,7 +435,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                           }
                         }}
                       >
-                        {confirmDeleteId === mat.id ? '确认删除' : <Trash2 size={14} />}
+                        {confirmDeleteId === mat.id ? '确认删除' : <Trash2 size={16} />}
                       </button>
                     </div>
                   </div>
@@ -476,10 +489,11 @@ export const HomePage: React.FC<HomePageProps> = ({
           <>
             <div className="wl-section-head">
               <h2>
-                <Compass size={18} color="var(--accent)" />
-                <span>{t.exploreFootprints(db.explorations.length)}</span>
+                <Compass size={17} color="var(--accent)" />
+                <span>自由探索足迹</span>
+                <span className="wl-section-count">{db.explorations.length}</span>
               </h2>
-              <button className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => onOpenExplore()}>
+              <button className="wl-btn wl-btn-ghost wl-btn-sm wl-nowrap" onClick={() => onOpenExplore()}>
                 {t.enterExploreLobby}
               </button>
             </div>
@@ -511,10 +525,11 @@ export const HomePage: React.FC<HomePageProps> = ({
           <>
             <div className="wl-section-head">
               <h2>
-                <Sparkles size={18} color="var(--ok)" />
-                <span>{t.myModels(db.mentalModels.length)}</span>
+                <Sparkles size={17} color="var(--ok)" />
+                <span>思维模型库</span>
+                <span className="wl-section-count">{db.mentalModels.length}</span>
               </h2>
-              <button className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => onOpenModels('models')}>
+              <button className="wl-btn wl-btn-ghost wl-btn-sm wl-nowrap" onClick={() => onOpenModels('models')}>
                 {t.viewAll}
               </button>
             </div>

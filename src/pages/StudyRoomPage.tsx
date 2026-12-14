@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  FileDown,
   Image as ImageIcon,
   MessageSquareText,
   MoreHorizontal,
@@ -25,14 +26,21 @@ import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SelectionMenuState, SelectionToolbar } from '../components/SelectionToolbar';
 import { SideBranchDrawer } from '../components/SideBranchDrawer';
 import { SmoothCollapse } from '../components/SmoothCollapse';
+import { TurnActionBar } from '../components/TurnActionBar';
 import { TurnCheckGroup } from '../components/TurnCheckGroup';
 import { VerifyModal } from '../components/VerifyModal';
 import { VoiceOnboardingCard } from '../components/VoiceOnboardingCard';
 import { streamChatCompletion } from '../core/ai/client';
 import { parseTeachingOutput } from '../core/ai/jsonl-parser';
+import {
+  exportQuestionToMarkdown,
+  extractTurnPlainText,
+  sanitizeFileName,
+} from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
 import { createId } from '../core/ingest/queue';
 import { useBackLayer } from '../core/navigation/back-stack';
+import { triggerFileDownload } from '../core/store/backup';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
 import {
   buildMemoryContextForPrompt,
@@ -552,6 +560,47 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     }
   };
 
+  const handleExportQuestionMd = () => {
+    const md = exportQuestionToMarkdown({ materialTitle: material.title, question });
+    const filename = `${sanitizeFileName(`${material.title}-${question.indexLabel}`)}.md`;
+    triggerFileDownload(filename, md, 'text/markdown;charset=utf-8');
+    navigator.clipboard?.writeText(md).catch(() => {});
+  };
+
+  const handleRegenerateMainTurn = (tIdx: number, rephrase = false) => {
+    if (mainStreaming || mainAbortRef.current) return;
+    if (rephrase) {
+      void runMainTurn('这一步我还是觉得有点抽象，请换个更通俗的生活例子重新讲一下。');
+      return;
+    }
+    let prevUserIdx = -1;
+    for (let i = tIdx - 1; i >= 0; i--) {
+      if (question.turns[i]?.role === 'user') {
+        prevUserIdx = i;
+        break;
+      }
+    }
+    const prevUser = prevUserIdx >= 0 ? question.turns[prevUserIdx] : undefined;
+    const promptText = prevUser?.userText || '请重新为我拆解这一步。';
+    const cutIdx = prevUserIdx >= 0 ? prevUserIdx : tIdx;
+    const trimmedQ: QuestionItem = {
+      ...question,
+      turns: question.turns.slice(0, cutIdx),
+    };
+    void runMainTurn(promptText, trimmedQ, { hideUser: prevUser?.hidden });
+  };
+
+  const handleEditMainUserTurn = (tIdx: number) => {
+    if (mainStreaming || mainAbortRef.current) return;
+    const target = question.turns[tIdx];
+    if (!target || target.role !== 'user') return;
+    setInputText(target.userText || '');
+    updateQuestion(material.id, question.id, (prev) => ({
+      ...prev,
+      turns: prev.turns.slice(0, tIdx),
+    }));
+  };
+
   const handleCompleteDiagnostic = (diag: DiagnosticResult) => {
     const updatedQ: QuestionItem = {
       ...question,
@@ -1017,6 +1066,17 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             <Award size={14} />
             <span>{t.feynmanBtn}</span>
           </button>
+          {question.turns.length > 0 && (
+            <button
+              type="button"
+              className="wl-btn wl-btn-ghost wl-btn-sm"
+              onClick={handleExportQuestionMd}
+              title="导出本题解析为 Markdown 笔记"
+            >
+              <FileDown size={14} />
+              <span>导出笔记</span>
+            </button>
+          )}
         </div>
 
         <div className="wl-study-topbar-mobile-right">
@@ -1121,6 +1181,20 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 <Award size={15} />
                 <span>{t.feynmanBtn}</span>
               </button>
+              {question.turns.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wl-mobile-more-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleExportQuestionMd();
+                  }}
+                >
+                  <FileDown size={15} />
+                  <span>导出本题 Markdown 笔记</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -1549,8 +1623,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   if (turn.role === 'user') {
                     if (turn.hidden) return null;
                     return (
-                      <div key={turn.id} className="wl-turn-user">
-                        <MathInline text={turn.userText || ''} foreignLang={foreignLang} />
+                      <div key={turn.id} className="wl-chat-msg-wrap is-user">
+                        <div className="wl-turn-user">
+                          <MathInline text={turn.userText || ''} foreignLang={foreignLang} />
+                        </div>
+                        <TurnActionBar
+                          role="user"
+                          copyText={turn.userText || ''}
+                          disabled={mainStreaming}
+                          onEditResend={() => handleEditMainUserTurn(tIdx)}
+                        />
                       </div>
                     );
                   }
@@ -1605,6 +1687,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                               disabled={mainStreaming || Boolean(turn.streaming)}
                               contextLang={foreignLang}
                               onSubmitAnswers={(ans) => runMainTurn(ans)}
+                            />
+                          )}
+                          {!turn.streaming && turn.blocks.length > 0 && (
+                            <TurnActionBar
+                              role="assistant"
+                              copyText={extractTurnPlainText(turn)}
+                              disabled={mainStreaming}
+                              onRegenerate={() => handleRegenerateMainTurn(tIdx, false)}
+                              onRephrase={() => handleRegenerateMainTurn(tIdx, true)}
                             />
                           )}
                         </>

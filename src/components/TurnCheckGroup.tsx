@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import { Check, CheckCircle2, Lock, MessageSquarePlus, Send, X } from './ShuQianIcons';
 import type { ConcreteSpeechLang } from '../core/speech/tts';
 import type { CheckBlock } from '../core/types';
@@ -220,19 +221,17 @@ export const TurnCheckGroup: React.FC<TurnCheckGroupProps> = ({
                   <X size={13} />
                 </button>
               </div>
-              <textarea
-                className="wl-textarea"
-                rows={2}
+              <AutoGrowField
+                minRows={2}
+                submitOnCtrlEnter
                 disabled={disabled}
-                style={{ padding: '8px 11px', fontSize: '0.88rem', lineHeight: 1.55 }}
+                modalTitle="编辑想法或疑问"
+                style={{ fontSize: '0.88rem', lineHeight: 1.55 }}
                 placeholder="例如：我觉得选 A，但不太确定和 B 的区别在哪里…（Ctrl+Enter 直接提交）"
                 value={thoughtNote}
-                onChange={(e) => setThoughtNote(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && canSubmit) {
-                    e.preventDefault();
-                    handleConfirm();
-                  }
+                onChange={setThoughtNote}
+                onSubmit={() => {
+                  if (canSubmit) handleConfirm();
                 }}
               />
               <div className="wl-note-chip-row">

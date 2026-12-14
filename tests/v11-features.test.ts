@@ -166,7 +166,7 @@ describe('v1.5 appearance presets (4 Day + 4 Night), custom theme library, trans
     expect(MAIN_API_PRESETS[0].id).toBe('deepseek');
     expect(MAIN_API_PRESETS[1].id).toBe('zhipu');
     expect(MAIN_API_PRESETS[1].isFree).toBe(true);
-    expect(MAIN_API_PRESETS.find((p) => p.id === 'openrouter')?.supportsOAuthPkce).toBe(true);
+    expect(MAIN_API_PRESETS.find((p) => p.id === 'openrouter')?.supportsOAuthPkce).toBe(false);
     expect(createDefaultSettings().mainProvider.presetId).toBe('deepseek');
 
     expect(detectClipboardApiKey('sk-or-v1-1234567890abcdefghijklmno')).toEqual({

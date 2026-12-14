@@ -454,6 +454,11 @@ export const FileImage = makeIcon('ExamSheetImageIcon', () => (
   </>
 ));
 
+/** 附件回形针（单色线性） */
+export const Paperclip = makeIcon('PaperclipIcon', () => (
+  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57a4 4 0 1 1 5.66 5.66l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+));
+
 /** 已整理完成的档案 */
 export const FileCheck2 = makeIcon('DossierDoneIcon', () => (
   <>
@@ -963,5 +968,47 @@ export const MoreHorizontal = makeIcon('MoreDotsIcon', () => (
     <circle cx="6" cy="12" r="1.35" fill="currentColor" />
     <circle cx="12" cy="12" r="1.35" fill="currentColor" />
     <circle cx="18" cy="12" r="1.35" fill="currentColor" />
+  </>
+));
+
+/** 舒芊直接对话气泡 */
+export const MessageCircle = makeIcon('DirectChatBubbleIcon', () => (
+  <>
+    <path
+      d="M4.6 11.4a7.4 7.4 0 1 1 3.7 6.4l-3.7 1.1 1.1-3.5a7.3 7.3 0 0 1-1.1-4z"
+      fill="currentColor"
+      fillOpacity="0.11"
+    />
+    <path d="M9.4 11.4h.1M12.1 11.4h.1M14.8 11.4h.1" strokeWidth={2.1} />
+  </>
+));
+
+/** 编辑 / 重命名 */
+export const Pencil = makeIcon('EditQuillIcon', () => (
+  <>
+    <path d="M14.8 5.2l4 4L9.2 18.8H5.2v-4L14.8 5.2z" fill="currentColor" fillOpacity="0.1" />
+    <path d="M12.9 7.1l4 4" strokeOpacity="0.7" />
+  </>
+));
+
+/** 导出笔记文档 */
+export const FileDown = makeIcon('ExportNoteIcon', () => (
+  <>
+    <path
+      d="M6.2 3.8h7.4l4.2 4.2v11.2a1.8 1.8 0 0 1-1.8 1.8H6.2a1.8 1.8 0 0 1-1.8-1.8V5.6a1.8 1.8 0 0 1 1.8-1.8z"
+      fill="currentColor"
+      fillOpacity="0.08"
+    />
+    <path d="M13.6 3.8V8h4.2" />
+    <path d="M12 11.2v5.4M9.6 14.3L12 16.7l2.4-2.4" />
+  </>
+));
+
+/** 展开/收起左侧会话栏 */
+export const PanelLeft = makeIcon('DockLeftIcon', () => (
+  <>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.4" fill="currentColor" fillOpacity="0.06" />
+    <path d="M9.6 4.8v14.4" />
+    <rect x="3.8" y="4.8" width="5.8" height="14.4" rx="1.2" fill="currentColor" fillOpacity="0.18" stroke="none" />
   </>
 ));

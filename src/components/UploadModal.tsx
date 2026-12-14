@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import {
   CheckCircle2,
   ChevronDown,
@@ -401,12 +402,13 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 value={pasteTitle}
                 onChange={(e) => setPasteTitle(e.target.value)}
               />
-              <textarea
-                className="wl-textarea wl-code-textarea"
-                rows={7}
+              <AutoGrowField
+                isCode
+                minRows={5}
+                modalTitle="编辑粘贴的题目/代码/笔记"
                 placeholder="在这里粘贴试卷练习题、看不懂的课堂笔记或完整代码片段（支持 LaTeX 公式与多行代码）..."
                 value={pasteText}
-                onChange={(e) => setPasteText(e.target.value)}
+                onChange={setPasteText}
               />
             </div>
           )}
@@ -429,12 +431,12 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 有试卷题优先围绕解题；有代码/案例则按备注规划由浅入深学法
               </span>
             </div>
-            <textarea
-              className="wl-textarea"
-              rows={3}
+            <AutoGrowField
+              minRows={2}
+              modalTitle="编辑学习需求备注"
               placeholder="例如：这是段 Java 代码我完全零基础看不懂，想从基础语法学起并最终能自己写出来；或：这是期末真题，帮我重点拆解大题思路..."
               value={userNote}
-              onChange={(e) => setUserNote(e.target.value)}
+              onChange={setUserNote}
             />
             <div className="wl-note-chip-row">
               {NOTE_CHIPS.map((chip) => (

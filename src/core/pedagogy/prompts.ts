@@ -4,6 +4,7 @@ import {
   DiagnosticResult,
   ExplorationTopic,
   QuestionItem,
+  QuickChatMessage,
   RoadmapLesson,
   RoadmapStage,
   SideBranch,
@@ -869,4 +870,120 @@ export function buildConceptExtensionsPrompt(params: {
       content: `学习阶段：${profile.stage}\n当前脉络：${topicTitle}\n刚了解的概念：${conceptTitle}`,
     },
   ];
+}
+
+const FOLLOWUP_COMPLETE_RE = /<!--\s*SHUQIAN_FOLLOWUPS\s*:\s*(\[[\s\S]*?\])\s*-->/g;
+const FOLLOWUP_PARTIAL_TAIL_RE = /<!--\s*SHUQIAN[\s\S]*$/i;
+
+/**
+ * Strips the streaming-safe F1 follow-up marker from a Quick Chat assistant response
+ * and extracts up to 3 clean follow-up pill questions without exposing raw comments.
+ */
+export function splitQuickChatFollowUps(raw: string): {
+  displayMarkdown: string;
+  followUps: string[];
+} {
+  const source = raw || '';
+  const followUps: string[] = [];
+  const seen = new Set<string>();
+
+  const withoutComplete = source.replace(FOLLOWUP_COMPLETE_RE, (_m, jsonArr: string) => {
+    try {
+      const parsed = JSON.parse(jsonArr);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item !== 'string') continue;
+          const clean = item.replace(/\s+/g, ' ').trim();
+          if (clean.length >= 2 && clean.length <= 40 && !seen.has(clean) && followUps.length < 3) {
+            seen.add(clean);
+            followUps.push(clean);
+          }
+        }
+      }
+    } catch {
+      /* ignore malformed partial JSON */
+    }
+    return '';
+  });
+
+  const withoutTrailingPartial = withoutComplete.replace(FOLLOWUP_PARTIAL_TAIL_RE, '');
+  const displayMarkdown = withoutTrailingPartial.replace(/\n{3,}$/g, '\n\n').trimEnd();
+  return { displayMarkdown, followUps };
+}
+
+/**
+ * 12. Direct Quick Chat Mode (C2-A) — Native Streaming Markdown Chat without forced JSONL or quizzes
+ */
+export function buildQuickChatPrompt(params: {
+  messages: QuickChatMessage[];
+  profile: StudentProfile;
+  memoryContext?: string;
+  useMemory?: boolean;
+  language?: AppLanguage;
+}): ChatMessage[] {
+  const { messages, profile, memoryContext, useMemory = true, language } = params;
+  const memoryBlock =
+    useMemory && memoryContext?.trim()
+      ? `\n\n【自然伴学参考（仅作为理解对方基础的隐形背景，绝对不要在回答里暴露“你的记忆里记录了……”或任何系统机制名词）】\n${memoryContext.trim()}`
+      : '';
+
+  const systemPrompt = `你是「舒芊」，一位博学、真诚、说话自然好懂的 AI 学伴（对话对象阶段参考：${profile.stage}）。
+现在你们处在【自由对话 / 随问模式】：
+- 像日常最顺手的 AI 助手一样直接、爽快、高质量地回答问题、拆解困惑或陪用户聊天思考；
+- 直接输出清晰整洁的**标准 Markdown**：分段舒服，善用加粗重点、对比列表、Markdown 表格、代码块与 LaTeX 数学公式（\`$...$\` / \`$$...$$\`）；
+- 如用户消息附带了文档/代码/截图内容，直接结合附件里的原文与细节精准解答，不要凭空编造未出现的内容；
+- **绝不要输出 JSON / JSONL 行，也绝不要在回答末尾强行附带选择题或测试题**；
+- 语气亲切平等但不刻意讨好谄媚，回答直击重点、减少废话；如果问题确实含糊，回答完当前已知部分后用半句温和的口语确认即可。
+- 每次正常回答结束后，另起最后一行单独输出 2~3 条与刚才内容紧密相关的简短自然追问（每条不超过 18 字，站在用户顺着往下问的视角），严格使用隐藏标记：<!--SHUQIAN_FOLLOWUPS:["追问1","追问2","追问3"]-->（前端会自动解析为快捷追问胶囊，绝不要在正文提及此标记）。${memoryBlock}${getAiLanguageDirective(language)}`;
+
+  const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
+  const recent = messages.slice(-16);
+  const MAX_ATTACH_CHARS = 16000;
+
+  for (const m of recent) {
+    const atts = m.attachments || [];
+    const docBlocks: string[] = [];
+    let usedChars = 0;
+
+    for (const att of atts) {
+      if (!att.extractedText?.trim()) continue;
+      if (usedChars >= MAX_ATTACH_CHARS) break;
+      const remaining = MAX_ATTACH_CHARS - usedChars;
+      const snippet =
+        att.extractedText.length > remaining
+          ? `${att.extractedText.slice(0, remaining)}\n[...内容较长已截取前部...]`
+          : att.extractedText;
+      usedChars += att.extractedText.length;
+      docBlocks.push(`【附件：${att.name}（${att.metaLabel}）】\n${snippet}`);
+    }
+
+    const msgImages = [
+      ...(m.images || []),
+      ...atts.flatMap((a) => a.images || []),
+    ].slice(0, 6);
+
+    const textBase = m.role === 'assistant' ? splitQuickChatFollowUps(m.content).displayMarkdown : m.content;
+    const fullText = [textBase.trim(), ...docBlocks].filter(Boolean).join('\n\n');
+
+    if (!fullText && msgImages.length === 0) continue;
+
+    if (m.role === 'user' && msgImages.length > 0) {
+      history.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: fullText || '请帮我看看附带的文件或图片并解答。' },
+          ...msgImages.map((url) => ({
+            type: 'image_url' as const,
+            image_url: { url, detail: 'auto' as const },
+          })),
+        ],
+      });
+    } else {
+      history.push({
+        role: m.role,
+        content: fullText,
+      });
+    }
+  }
+  return history;
 }

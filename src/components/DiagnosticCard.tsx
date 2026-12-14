@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import { ChevronDown, ChevronUp, Compass, HelpCircle, Sparkles, Zap } from './ShuQianIcons';
 import { ConceptKnowledgeState, DiagnosticLevel, DiagnosticResult, QuestionItem } from '../core/types';
 import { MathInline } from './RichBlock';
@@ -153,19 +154,15 @@ export const DiagnosticCard: React.FC<DiagnosticCardProps> = ({
         )}
 
         {noteOpen && (
-          <textarea
-            className="wl-textarea"
-            rows={3}
-            style={{ minHeight: 78, fontSize: '0.9rem', lineHeight: 1.65 }}
+          <AutoGrowField
+            minRows={2}
+            submitOnCtrlEnter
+            modalTitle="编辑卡点补充说明"
+            style={{ fontSize: '0.9rem', lineHeight: 1.65 }}
             placeholder="有具体没读懂的地方再写，没有直接留空点下方按钮即可（Ctrl+Enter 快速开始）..."
             value={stuckNote}
-            onChange={(e) => setStuckNote(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                handleSubmit();
-              }
-            }}
+            onChange={setStuckNote}
+            onSubmit={() => handleSubmit()}
           />
         )}
       </div>

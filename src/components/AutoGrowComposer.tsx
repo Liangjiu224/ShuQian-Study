@@ -17,11 +17,14 @@ export interface AutoGrowComposerProps {
   sendTitle?: string;
   compact?: boolean;
   enableExpandModal?: boolean;
+  topSlot?: React.ReactNode;
+  bottomLeftSlot?: React.ReactNode;
 }
 
 /**
  * Shared auto-growing composer textarea with scrollable overflow cap (A2) and
  * an optional expand-to-modal editor for long-form multi-line input on mobile & desktop.
+ * Supports optional unified single-shell mode via `topSlot` + `bottomLeftSlot`.
  */
 export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   value,
@@ -37,6 +40,8 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   sendTitle = '发送',
   compact = false,
   enableExpandModal = false,
+  topSlot,
+  bottomLeftSlot,
 }) => {
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const modalTaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -84,60 +89,100 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   const allowSend = canSend !== undefined ? canSend : Boolean(value.trim()) && !disabled;
   const showExpandBtn =
     enableExpandModal && (overflowing || isMultiLine || value.includes('\n') || value.length >= 36);
+  const unified = Boolean(topSlot || bottomLeftSlot);
+
+  const actionCircle = streaming ? (
+    <button
+      type="button"
+      className="wl-send-circle stop"
+      style={compact ? { width: 30, height: 30 } : undefined}
+      aria-label={stopTitle}
+      title={stopTitle}
+      onClick={onStop}
+    >
+      <Square size={compact ? 12 : 14} />
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="wl-send-circle"
+      style={compact ? { width: 30, height: 30 } : undefined}
+      aria-label={sendTitle}
+      title={sendTitle}
+      disabled={!allowSend}
+      onClick={onSubmit}
+    >
+      <ArrowUp size={compact ? 14 : 17} />
+    </button>
+  );
 
   return (
     <>
-      <div className={`wl-composer ${compact ? 'is-compact' : ''}`}>
-        <textarea
-          ref={taRef}
-          rows={1}
-          aria-label={ariaLabel || placeholder}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              if (!streaming && allowSend) onSubmit();
-            }
-          }}
-        />
-        {showExpandBtn && (
-          <button
-            type="button"
-            className="wl-composer-expand-btn"
-            aria-label="展开大输入框"
-            title="展开大字多行编辑窗"
-            onClick={() => setExpanded(true)}
-          >
-            <Maximize2 size={14} />
-          </button>
-        )}
-        {streaming ? (
-          <button
-            type="button"
-            className="wl-send-circle stop"
-            style={compact ? { width: 30, height: 30 } : undefined}
-            aria-label={stopTitle}
-            title={stopTitle}
-            onClick={onStop}
-          >
-            <Square size={compact ? 12 : 14} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="wl-send-circle"
-            style={compact ? { width: 30, height: 30 } : undefined}
-            aria-label={sendTitle}
-            title={sendTitle}
-            disabled={!allowSend}
-            onClick={onSubmit}
-          >
-            <ArrowUp size={compact ? 14 : 17} />
-          </button>
-        )}
-      </div>
+      {unified ? (
+        <div className={`wl-composer is-unified ${compact ? 'is-compact' : ''}`}>
+          {topSlot && <div className="wl-composer-top">{topSlot}</div>}
+          <div className="wl-composer-input-row">
+            <textarea
+              ref={taRef}
+              rows={1}
+              aria-label={ariaLabel || placeholder}
+              placeholder={placeholder}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (!streaming && allowSend) onSubmit();
+                }
+              }}
+            />
+            {showExpandBtn && (
+              <button
+                type="button"
+                className="wl-composer-expand-btn"
+                aria-label="展开大输入框"
+                title="展开大字多行编辑窗"
+                onClick={() => setExpanded(true)}
+              >
+                <Maximize2 size={14} />
+              </button>
+            )}
+          </div>
+          <div className="wl-composer-toolbar">
+            <div className="wl-composer-toolbar-left">{bottomLeftSlot}</div>
+            <div className="wl-composer-toolbar-right">{actionCircle}</div>
+          </div>
+        </div>
+      ) : (
+        <div className={`wl-composer ${compact ? 'is-compact' : ''}`}>
+          <textarea
+            ref={taRef}
+            rows={1}
+            aria-label={ariaLabel || placeholder}
+            placeholder={placeholder}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (!streaming && allowSend) onSubmit();
+              }
+            }}
+          />
+          {showExpandBtn && (
+            <button
+              type="button"
+              className="wl-composer-expand-btn"
+              aria-label="展开大输入框"
+              title="展开大字多行编辑窗"
+              onClick={() => setExpanded(true)}
+            >
+              <Maximize2 size={14} />
+            </button>
+          )}
+          {actionCircle}
+        </div>
+      )}
 
       {expanded &&
         typeof document !== 'undefined' &&

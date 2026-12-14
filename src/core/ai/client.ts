@@ -18,6 +18,8 @@ export interface StreamOptions {
   onDelta?: (accumulatedText: string, chunk: string) => void;
   onThinking?: (thinking: boolean) => void;
   maxTokens?: number;
+  /** True for native free-flowing Markdown chats (skip JSONL reminders & JSON brace heuristics) */
+  plainMarkdown?: boolean;
 }
 
 function normalizeEndpoint(baseUrl: string): string {
@@ -186,7 +188,7 @@ function attachJsonlProtocolReminderIfNeeded(
 }
 
 export async function streamChatCompletion(opts: StreamOptions): Promise<string> {
-  const { provider, messages, signal, onDelta, onThinking, maxTokens } = opts;
+  const { provider, messages, signal, onDelta, onThinking, maxTokens, plainMarkdown } = opts;
   if (!provider.apiKey.trim() && !provider.baseUrl.includes('127.0.0.1') && !provider.baseUrl.includes('localhost')) {
     throw new Error('还没有配置 API Key，请先到右上角「API 设置」填入 DeepSeek 或免费公益 API 密钥。');
   }
@@ -205,7 +207,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
   ): Promise<{ text: string; finishReason: string | null; sawDone: boolean }> => {
     const body: Record<string, unknown> = {
       model: provider.model.trim(),
-      messages: attachJsonlProtocolReminderIfNeeded(provider, passMessages),
+      messages: plainMarkdown ? passMessages : attachJsonlProtocolReminderIfNeeded(provider, passMessages),
       stream: true,
       temperature: typeof provider.temperature === 'number' ? provider.temperature : 0.45,
     };
@@ -239,7 +241,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
             const data = typeof capRes.data === 'string' ? JSON.parse(capRes.data) : capRes.data;
             const full = (data as { choices?: { message?: { content?: string } }[] })?.choices?.[0]?.message?.content || '';
             if (full) {
-              const merged = stitchStreamContinuation(baseAccumulated, full);
+              const merged = plainMarkdown ? `${baseAccumulated}${full}` : stitchStreamContinuation(baseAccumulated, full);
               onDelta?.(merged, full);
               return { text: merged, finishReason: 'stop', sawDone: true };
             }
@@ -332,7 +334,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
               onThinking?.(false);
             }
             passText += piece;
-            onDelta?.(stitchStreamContinuation(baseAccumulated, passText), piece);
+            onDelta?.(plainMarkdown ? `${baseAccumulated}${passText}` : stitchStreamContinuation(baseAccumulated, passText), piece);
           }
         } catch {
           // Ignore non-JSON keepalive lines
@@ -343,7 +345,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
 
     if (wasThinking) onThinking?.(false);
     return {
-      text: stitchStreamContinuation(baseAccumulated, passText),
+      text: plainMarkdown ? `${baseAccumulated}${passText}` : stitchStreamContinuation(baseAccumulated, passText),
       finishReason,
       sawDone,
     };
@@ -352,19 +354,21 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
   const first = await runSsePass(messages, '');
   let finalText = first.text;
 
+  const needsContinuation = plainMarkdown
+    ? first.finishReason === 'length'
+    : isLikelyTruncatedStream(finalText, first.finishReason, first.sawDone);
+
   // Automatic seamless continuation when a stream stops mid-sentence or mid-JSON
-  if (
-    !signal?.aborted &&
-    isLikelyTruncatedStream(finalText, first.finishReason, first.sawDone)
-  ) {
+  if (!signal?.aborted && needsContinuation) {
     try {
       const contMessages: ChatMessage[] = [
         ...messages,
         { role: 'assistant', content: finalText },
         {
           role: 'user',
-          content:
-            '上一条回复在结尾处被意外截断了，请严格紧接上面的末尾字符把剩下的内容补全并闭合 JSONL，不要重复已写过的内容。',
+          content: plainMarkdown
+            ? '上一条回复因长度限制被截断了，请紧接着刚才未完之处自然补全，不要重复已经写过的内容。'
+            : '上一条回复在结尾处被意外截断了，请严格紧接上面的末尾字符把剩下的内容补全并闭合 JSONL，不要重复已写过的内容。',
         },
       ];
       const second = await runSsePass(contMessages, finalText);

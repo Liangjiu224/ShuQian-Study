@@ -94,6 +94,20 @@ function normalizeMathDelimiters(src: string): string {
     .replace(/\\\(([^\n]+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
 }
 
+// Protect raw `|` inside inline KaTeX math ($|\alpha|^2$, $P(A|B)$) on Markdown table rows so GFM does not split table cells
+export function escapePipesInTableMath(src: string): string {
+  if (!src || !src.includes('|') || !src.includes('$')) return src;
+  return src
+    .split('\n')
+    .map((line) => {
+      if (!/^\s*\|/.test(line)) return line;
+      return line.replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (m, inner: string) =>
+        inner.includes('|') ? `$${inner.replace(/(?<!\\)\|/g, '\\vert ')}$` : m
+      );
+    })
+    .join('\n');
+}
+
 // Escape raw HTML/SVG tags leaked in Markdown prose or user quotes so DOMPurify never mounts an unstyled black <rect>
 function escapeRawSvgHtmlTags(src: string): string {
   if (!src || !src.includes('<')) return src;
@@ -401,7 +415,7 @@ export function MathMarkdown({
 
   const html = useMemo(() => {
     const normalized = escapeRawSvgHtmlTags(
-      sanitizeNoteHighlightMarkers(normalizeMathDelimiters(content || ''))
+      sanitizeNoteHighlightMarkers(escapePipesInTableMath(normalizeMathDelimiters(content || '')))
     );
     const fragment = DOMPurify.sanitize(markdown.parse(normalized, { async: false }), {
       ...mathSanitizer,

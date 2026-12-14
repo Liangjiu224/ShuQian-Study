@@ -9,11 +9,13 @@ import {
   LearnerMemoryItem,
   MentalModelCard,
   QuestionItem,
+  QuickChatSession,
   StudyMaterial,
   WarmLampDatabase,
   TeachingTurn,
 } from '../types';
 import { IncomingMemorySignal, upsertLearnerMemories } from '../pedagogy/memory';
+import { mergeDatabases, MergeStats } from './backup';
 import { createDemoData } from './demo-data';
 
 const CURRENT_SCHEMA_VERSION = 1;
@@ -26,6 +28,7 @@ function createFreshDatabase(): WarmLampDatabase {
     materials: demo.materials,
     mentalModels: demo.mentalModels,
     explorations: [],
+    chats: [],
     learnerMemories: [],
   };
 }
@@ -129,6 +132,16 @@ function hydrateDatabase(raw: string | null): WarmLampDatabase {
           })),
         }))
       : [];
+    const chats: QuickChatSession[] = Array.isArray(parsed.chats)
+      ? parsed.chats.map((ch) => ({
+          ...ch,
+          messages: (ch.messages || []).map((msg) =>
+            msg.streaming
+              ? { ...msg, streaming: false, error: msg.content ? undefined : '上次对话已中断，可重新发送。' }
+              : msg
+          ),
+        }))
+      : [];
     return {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       settings,
@@ -146,6 +159,7 @@ function hydrateDatabase(raw: string | null): WarmLampDatabase {
       })),
       mentalModels: parsed.mentalModels,
       explorations,
+      chats,
       learnerMemories: Array.isArray(parsed.learnerMemories) ? parsed.learnerMemories : [],
     };
   } catch {
@@ -178,6 +192,14 @@ interface StoreContextValue {
   ) => void;
   deleteExploration: (topicId: string) => void;
   togglePinExploration: (topicId: string) => void;
+  addChat: (chat: QuickChatSession) => void;
+  updateChat: (chatId: string, updater: (prev: QuickChatSession) => QuickChatSession) => void;
+  deleteChat: (chatId: string) => void;
+  togglePinChat: (chatId: string) => void;
+  importBackupData: (
+    incoming: WarmLampDatabase,
+    options: { mode: 'merge' | 'replace'; importSettings?: boolean; importApiKeys?: boolean }
+  ) => MergeStats;
   upsertMemories: (signals: IncomingMemorySignal[]) => void;
   updateMemoryItem: (id: string, patch: Partial<LearnerMemoryItem>) => void;
   deleteMemoryItem: (id: string) => void;
@@ -442,6 +464,66 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     mutate((prev) => ({ ...prev, learnerMemories: [] }));
   }, [mutate]);
 
+  const addChat = useCallback(
+    (chat: QuickChatSession) => {
+      mutate((prev) => ({
+        ...prev,
+        chats: [chat, ...(prev.chats || []).filter((c) => c.id !== chat.id)],
+      }));
+    },
+    [mutate]
+  );
+
+  const updateChat = useCallback(
+    (chatId: string, updater: (prev: QuickChatSession) => QuickChatSession) => {
+      mutate((prev) => ({
+        ...prev,
+        chats: (prev.chats || []).map((c) => (c.id === chatId ? updater(c) : c)),
+      }));
+    },
+    [mutate]
+  );
+
+  const deleteChat = useCallback(
+    (chatId: string) => {
+      mutate((prev) => ({
+        ...prev,
+        chats: (prev.chats || []).filter((c) => c.id !== chatId),
+      }));
+    },
+    [mutate]
+  );
+
+  const togglePinChat = useCallback(
+    (chatId: string) => {
+      mutate((prev) => ({
+        ...prev,
+        chats: (prev.chats || []).map((c) => {
+          if (c.id !== chatId) return c;
+          const nextPinned = !c.pinned;
+          return {
+            ...c,
+            pinned: nextPinned,
+            pinnedAt: nextPinned ? Date.now() : undefined,
+          };
+        }),
+      }));
+    },
+    [mutate]
+  );
+
+  const importBackupData = useCallback(
+    (
+      incoming: WarmLampDatabase,
+      options: { mode: 'merge' | 'replace'; importSettings?: boolean; importApiKeys?: boolean }
+    ): MergeStats => {
+      const result = mergeDatabases(db, incoming, options);
+      setDb(result.db);
+      return result.stats;
+    },
+    [db]
+  );
+
   if (loadError) return <div className="wl-card" role="alert">读取学习记录失败：{loadError}</div>;
 
   return (
@@ -462,6 +544,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateExploration,
         deleteExploration,
         togglePinExploration,
+        addChat,
+        updateChat,
+        deleteChat,
+        togglePinChat,
+        importBackupData,
         upsertMemories,
         updateMemoryItem,
         deleteMemoryItem,

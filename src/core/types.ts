@@ -560,11 +560,44 @@ export interface ExplorationTopic {
   updatedAt: number;
 }
 
+export interface QuickChatAttachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'pdf' | 'docx' | 'text';
+  metaLabel: string;
+  extractedText?: string;
+  images?: string[];
+}
+
+export interface QuickChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  images?: string[];
+  attachments?: QuickChatAttachment[];
+  followUps?: string[];
+  createdAt: number;
+  streaming?: boolean;
+  error?: string;
+}
+
+export interface QuickChatSession {
+  id: string;
+  title: string;
+  messages: QuickChatMessage[];
+  useMemory?: boolean;
+  pinned?: boolean;
+  pinnedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface WarmLampDatabase {
   schemaVersion: number;
   settings: AppSettings;
   materials: StudyMaterial[];
   mentalModels: MentalModelCard[];
   explorations: ExplorationTopic[];
+  chats?: QuickChatSession[];
   learnerMemories?: LearnerMemoryItem[];
 }

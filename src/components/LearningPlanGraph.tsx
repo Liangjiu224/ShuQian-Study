@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -643,20 +644,23 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
 
       {onAddLesson && (
         <div className="wl-dag-add-bar">
-          <input
-            className="wl-input"
-            style={{ flex: '1 1 240px', padding: '7px 12px', fontSize: '0.86rem' }}
-            placeholder="想在学习计划图谱末尾补充一个自定义微课节点？写下标题按回车添加…"
-            value={extraTitle}
-            onChange={(e) => setExtraTitle(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && extraTitle.trim()) {
-                e.preventDefault();
-                onAddLesson(extraTitle.trim());
-                setExtraTitle('');
-              }
-            }}
-          />
+          <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+            <AutoGrowField
+              minRows={1}
+              submitOnEnter
+              modalTitle="编辑新微课节点标题"
+              style={{ fontSize: '0.86rem' }}
+              placeholder="想在学习计划图谱末尾补充一个自定义微课节点？写下标题按回车添加…"
+              value={extraTitle}
+              onChange={setExtraTitle}
+              onSubmit={() => {
+                if (extraTitle.trim()) {
+                  onAddLesson(extraTitle.trim());
+                  setExtraTitle('');
+                }
+              }}
+            />
+          </div>
           <button
             type="button"
             className="wl-btn wl-btn-soft wl-btn-sm"

@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowLeft,
@@ -12,6 +13,7 @@ import {
   ChevronUp,
   Compass,
   FileCode2,
+  FileDown,
   FileImage,
   FileText,
   GitBranch,
@@ -27,18 +29,26 @@ import {
   X,
 } from '../components/ShuQianIcons';
 import { AutoGrowComposer } from '../components/AutoGrowComposer';
+import { AutoGrowField } from '../components/AutoGrowField';
 import { LearningPlanGraph } from '../components/LearningPlanGraph';
 import { QuickHintsBar } from '../components/QuickHintsBar';
 import { MathInline, RichBlock, type RichBlockProps } from '../components/RichBlock';
 import { SelectionToolbar, type SelectionMenuState } from '../components/SelectionToolbar';
 import { SideBranchDrawer } from '../components/SideBranchDrawer';
 import { SmoothAccordion, SmoothCollapse } from '../components/SmoothCollapse';
+import { TurnActionBar } from '../components/TurnActionBar';
 import { TurnCheckGroup } from '../components/TurnCheckGroup';
 import { VerifyModal } from '../components/VerifyModal';
 import { VoiceOnboardingCard } from '../components/VoiceOnboardingCard';
 import { completeChatOnce, streamChatCompletion, type ChatMessage } from '../core/ai/client';
 import { extractJsonObject, parseTeachingOutput } from '../core/ai/jsonl-parser';
+import {
+  exportExploreEntryToMarkdown,
+  extractTurnPlainText,
+  sanitizeFileName,
+} from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
+import { triggerFileDownload } from '../core/store/backup';
 import { extractMaterialContent } from '../core/ingest/extractor';
 import { createId } from '../core/ingest/queue';
 import { useBackLayer } from '../core/navigation/back-stack';
@@ -470,12 +480,15 @@ function Lobby({
       />
 
       {exampleTab === 'paste' ? (
-        <textarea
+        <AutoGrowField
           id="wl-explore-example-text"
-          className="wl-textarea wl-code-textarea"
-          rows={8}
+          isCode
+          minRows={6}
+          maxDesktopPx={280}
+          maxMobilePx={200}
+          modalTitle="编辑代码、文章或案例内容"
           value={exampleText}
-          onChange={(e) => setExampleText(e.target.value)}
+          onChange={setExampleText}
           placeholder={'把你想弄懂的完整代码、文章段落或真实案例直接粘贴到这里...\n\n例如：粘贴一段 Java / Python 代码，再在下方备注「完全零基础看不懂，想从基础语法学起并能自己写出来」'}
         />
       ) : (
@@ -566,12 +579,12 @@ function Lobby({
         }}
       >
         <strong style={{ fontSize: '0.92rem' }}>你的情况与学习需求备注（选填，越具体路线越贴合）</strong>
-        <textarea
+        <AutoGrowField
           id="wl-explore-example-note"
-          className="wl-textarea"
-          rows={4}
+          minRows={3}
+          modalTitle="编辑学习情况与需求备注"
           value={exampleNote}
-          onChange={(e) => setExampleNote(e.target.value)}
+          onChange={setExampleNote}
           placeholder="说说你目前的起点和想达成的目标，例如：我对 Java 完全零基础，这段代码里每个词都看不懂，希望能从最基础的语法讲起，一步步弄懂它并最终学会自己写出类似代码..."
         />
         <div className="wl-note-chip-row">
@@ -674,26 +687,27 @@ function Lobby({
               exampleComposerBlock
             ) : (
               <>
-                <input
+                <AutoGrowField
                   id="wl-explore-goal"
-                  className="wl-input"
+                  minRows={1}
+                  submitOnEnter
+                  modalTitle="编辑探索主题或问题"
                   value={goal}
-                  onChange={(e) => setGoal(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && canStartStandard) {
-                      e.preventDefault();
-                      start(mode === 'roadmap' ? 'co_plan' : 'active');
-                    }
+                  onChange={setGoal}
+                  onSubmit={() => {
+                    if (canStartStandard) start(mode === 'roadmap' ? 'co_plan' : 'active');
                   }}
                   placeholder="写一个想学的主题或问题（如：线性代数特征值、日语助词）"
                 />
 
                 {mode === 'roadmap' && (
                   <SmoothAccordion variant="inline" summary="+ 补充基础说明或偏好（选填，点击展开）">
-                    <input
-                      className="wl-input"
+                    <AutoGrowField
+                      id="wl-explore-goal-note"
+                      minRows={1}
+                      modalTitle="编辑学习基础说明或偏好"
                       value={goalNote}
-                      onChange={(e) => setGoalNote(e.target.value)}
+                      onChange={setGoalNote}
                       placeholder="例如：完全零基础，想结合代码例子慢慢理解…"
                     />
                   </SmoothAccordion>
@@ -764,10 +778,10 @@ function Lobby({
                         {topic.domain && <span className="wl-tag ok">{topic.domain}</span>}
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
                         <button
                           type="button"
-                          className={`wl-win-btn wl-pin-btn ${topic.pinned ? 'is-pinned' : ''}`}
+                          className={`wl-icon-hit ${topic.pinned ? 'is-pinned' : ''}`}
                           title={topic.pinned ? '取消置顶' : '置顶此探索'}
                           aria-label={topic.pinned ? '取消置顶' : '置顶此探索'}
                           onClick={(e) => {
@@ -775,13 +789,13 @@ function Lobby({
                             togglePinExploration(topic.id);
                           }}
                         >
-                          <Pin size={13} />
+                          <Pin size={16} />
                         </button>
                         {deleting === topic.id && (
                           <button
                             type="button"
-                            className="wl-win-btn"
-                            style={{ width: 'auto', padding: '0 6px', fontSize: 12, color: 'var(--ink-2)' }}
+                            className="wl-icon-hit"
+                            style={{ width: 'auto', padding: '0 8px', fontSize: 12, color: 'var(--ink-2)' }}
                             onClick={(e) => {
                               e.stopPropagation();
                               setDeleting(null);
@@ -792,14 +806,15 @@ function Lobby({
                         )}
                         <button
                           type="button"
-                          className="wl-win-btn"
+                          className="wl-icon-hit"
                           title={deleting === topic.id ? '确认删除探索' : '删除探索'}
                           aria-label="删除探索"
                           style={{
-                            color: deleting === topic.id ? 'var(--err)' : 'var(--ink-3)',
-                            width: 'auto',
-                            padding: '0 6px',
+                            color: deleting === topic.id ? 'var(--err)' : undefined,
+                            width: deleting === topic.id ? 'auto' : undefined,
+                            padding: deleting === topic.id ? '0 8px' : undefined,
                             fontSize: 12,
+                            fontWeight: 600,
                           }}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -811,7 +826,7 @@ function Lobby({
                             setDeleting(null);
                           }}
                         >
-                          {deleting === topic.id ? '确认删除' : <Trash2 size={14} />}
+                          {deleting === topic.id ? '确认删除' : <Trash2 size={16} />}
                         </button>
                       </div>
                     </div>
@@ -893,16 +908,15 @@ function Lobby({
         exampleComposerBlock
       ) : (
         <>
-          <input
+          <AutoGrowField
             id="wl-explore-goal"
-            className="wl-input"
+            minRows={1}
+            submitOnEnter
+            modalTitle="编辑探索主题或问题"
             value={goal}
-            onChange={(e) => setGoal(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && canStartStandard) {
-                e.preventDefault();
-                start(mode === 'roadmap' ? 'co_plan' : 'active');
-              }
+            onChange={setGoal}
+            onSubmit={() => {
+              if (canStartStandard) start(mode === 'roadmap' ? 'co_plan' : 'active');
             }}
             placeholder="写一句你想学或好奇的想法就行（如：想学 GDScript 在 Godot 做游戏、零基础学日语、稻草人谬误…）"
           />
@@ -953,10 +967,12 @@ function Lobby({
           )}
           {mode === 'roadmap' && (
             <SmoothCollapse open={showGoalNoteInput}>
-              <input
-                className="wl-input"
+              <AutoGrowField
+                id="wl-explore-goal-note-classic"
+                minRows={1}
+                modalTitle="编辑当前基础或偏好"
                 value={goalNote}
-                onChange={(e) => setGoalNote(e.target.value)}
+                onChange={setGoalNote}
                 placeholder="如有明确基础或偏好可顺手填一句（选填）"
               />
             </SmoothCollapse>
@@ -983,12 +999,12 @@ function Lobby({
           <div style={row}>
             <button
               type="button"
-              className={`wl-win-btn wl-pin-btn ${topic.pinned ? 'is-pinned' : ''}`}
+              className={`wl-icon-hit ${topic.pinned ? 'is-pinned' : ''}`}
               title={topic.pinned ? '取消置顶' : '置顶'}
               aria-label={topic.pinned ? '取消置顶' : '置顶'}
               onClick={() => togglePinExploration(topic.id)}
             >
-              <Pin size={13} />
+              <Pin size={16} />
             </button>
             {deleting === topic.id && <button className={ghost} onClick={() => setDeleting(null)}>取消</button>}
             <button className={ghost} onClick={() => {
@@ -1366,6 +1382,91 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     else if (node) messages = buildExploreConceptPrompt({ topic, node, profile, userMessage, language, memoryContext, teachingDepth: effectiveDepth });
     else return;
     stream(messages, showUser ? userMessage : undefined);
+  }
+
+  function handleExportExploreMd() {
+    if (!entry || !turns.length) return;
+    const md = exportExploreEntryToMarkdown({
+      topicTitle: topic.title,
+      entryTitle: entry.title,
+      brief: lesson?.brief || node?.prompt,
+      turns,
+    });
+    const filename = `${sanitizeFileName(entry.title || topic.title)}.md`;
+    triggerFileDownload(filename, md, 'text/markdown;charset=utf-8');
+    navigator.clipboard?.writeText(md).catch(() => {});
+  }
+
+  function handleRegenerateTurn(tIdx: number, rephrase = false) {
+    if (!ready || busy.main || busy.roadmap) return;
+    if (rephrase) {
+      teach('刚才这一段我还是觉得有点抽象，请换一个更接地气的生活比喻重新讲一遍，必要时配张清晰图卡。', true);
+      return;
+    }
+    const prevUserIdx = (() => {
+      for (let i = tIdx - 1; i >= 0; i--) {
+        if (turns[i]?.role === 'user') return i;
+      }
+      return -1;
+    })();
+    const userPrompt =
+      prevUserIdx >= 0
+        ? (turns[prevUserIdx].userText || '').trim()
+        : lesson
+          ? '请带我开始这一节。'
+          : '我想弄懂「' + node?.title + '」。';
+    if (!userPrompt) return;
+    const cutIdx = prevUserIdx >= 0 ? prevUserIdx : tIdx;
+    const trimmedTurns = turns.slice(0, cutIdx);
+    const memoryContext = buildMemoryContextForPrompt(
+      db.learnerMemories,
+      topic.domain || topic.title,
+      db.settings.memory?.enabled !== false
+    );
+    let messages: ChatMessage[];
+    if (planning) {
+      const existingPlan = topic.stages.map(s => s.title + '：' + s.lessons.map(l => l.title).join('、')).join('\n');
+      messages = buildExploreCoPlanPrompt({
+        topic: { ...topic, coPlanTurns: trimmedTurns },
+        profile,
+        language,
+        memoryContext,
+        userMessage: existingPlan ? '我目前的路线如下：\n' + existingPlan + '\n\n' + userPrompt : userPrompt,
+      });
+    } else if (stage && lesson) {
+      messages = buildExploreLessonTeachPrompt({
+        topic,
+        stage,
+        lesson: { ...lesson, turns: trimmedTurns },
+        profile,
+        userMessage: userPrompt,
+        language,
+        memoryContext,
+        teachingDepth: effectiveDepth,
+      });
+    } else if (node) {
+      messages = buildExploreConceptPrompt({
+        topic,
+        node: { ...node, turns: trimmedTurns },
+        profile,
+        userMessage: userPrompt,
+        language,
+        memoryContext,
+        teachingDepth: effectiveDepth,
+      });
+    } else {
+      return;
+    }
+    editTurns(() => trimmedTurns);
+    stream(messages, prevUserIdx >= 0 ? userPrompt : undefined);
+  }
+
+  function handleEditExploreUserTurn(tIdx: number) {
+    if (busy.main || busy.roadmap) return;
+    const target = turns[tIdx];
+    if (!target || target.role !== 'user') return;
+    setDraft(target.userText || '');
+    editTurns((h) => h.slice(0, tIdx));
   }
 
   function generateRoadmap() {
@@ -1863,6 +1964,17 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
             <span>检验巩固</span>
           </button>
         )}
+        {entry && roomView === 'teach' && turns.length > 0 && (
+          <button
+            type="button"
+            className={ghost}
+            onClick={handleExportExploreMd}
+            title="导出本节讲解为 Markdown 笔记"
+          >
+            <FileDown size={14} />
+            <span>导出笔记</span>
+          </button>
+        )}
         {entry && roomView === 'teach' && <button className={ghost} aria-expanded={drawer} onClick={() => setDrawer(!drawer)}><GitBranch size={15} />{t.sideBranchBtn}</button>}
       </>}
     </div>
@@ -1988,19 +2100,33 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
             </button>
           )}
           {entry && roomView === 'teach' && turns.length > 0 && (
-            <button
-              type="button"
-              role="menuitem"
-              className="wl-mobile-more-item"
-              onClick={() => {
-                setMobileMoreOpen(false);
-                setVerifyTab('feynman');
-                setVerifyOpen(true);
-              }}
-            >
-              <Award size={15} />
-              <span>检验巩固（费曼/变式）</span>
-            </button>
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="wl-mobile-more-item"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  handleExportExploreMd();
+                }}
+              >
+                <FileDown size={15} />
+                <span>导出本节 Markdown 笔记</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="wl-mobile-more-item"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setVerifyTab('feynman');
+                  setVerifyOpen(true);
+                }}
+              >
+                <Award size={15} />
+                <span>检验巩固（费曼/变式）</span>
+              </button>
+            </>
           )}
           {foreignLang === 'ja-JP' && (
             <button
@@ -2141,10 +2267,16 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
         })}
         {lessons.length > 0 && <div style={{ ...stack, marginTop: 20 }}>
           <label htmlFor="wl-extra-lesson" style={{ fontSize: '0.88rem', fontWeight: 600 }}>想在路线上添一节？</label>
-          <input id="wl-extra-lesson" className="wl-input" value={custom} placeholder="写下想学的微课"
-            onChange={e => setCustom(e.target.value)} onKeyDown={e => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addLesson(); }
-            }} />
+          <AutoGrowField
+            id="wl-extra-lesson"
+            minRows={1}
+            submitOnEnter
+            modalTitle="写下想学的微课"
+            value={custom}
+            placeholder="写下想学的微课"
+            onChange={setCustom}
+            onSubmit={() => addLesson()}
+          />
           <button type="button" className={soft} disabled={!custom.trim()} onClick={() => addLesson()}>追加微课</button>
         </div>}
       </>}
@@ -2209,9 +2341,19 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
           return turns.map((turn, tIdx) => {
           if (turn.role === 'user') {
             return (
-              <div key={turn.id} className="wl-turn-user" data-turn-id={turn.id}>
-                <MathInline text={turn.userText || ''} foreignLang={foreignLang} />
-                {markedQuotes[turn.id]?.map(quote => <mark className="wl-focus-mark" key={quote}>{quote}</mark>)}
+              <div key={turn.id} className="wl-chat-msg-wrap is-user">
+                <div className="wl-turn-user" data-turn-id={turn.id}>
+                  <MathInline text={turn.userText || ''} foreignLang={foreignLang} />
+                  {markedQuotes[turn.id]?.map(quote => <mark className="wl-focus-mark" key={quote}>{quote}</mark>)}
+                </div>
+                {!planning && (
+                  <TurnActionBar
+                    role="user"
+                    copyText={turn.userText || ''}
+                    disabled={!!busy.main || !!busy.roadmap}
+                    onEditResend={() => handleEditExploreUserTurn(tIdx)}
+                  />
+                )}
               </div>
             );
           }
@@ -2254,6 +2396,15 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
               {turn.error && <div role="status" style={muted}>{turn.error}
                 {turn.id === turns.at(-1)?.id && <button className={ghost} disabled={!ready || !!busy.main || !!busy.roadmap}
                   onClick={() => teach('请从刚才的地方接着讲。')}>继续讲解</button>}</div>}
+              {!turn.streaming && !planning && turn.blocks.length > 0 && (
+                <TurnActionBar
+                  role="assistant"
+                  copyText={extractTurnPlainText(turn)}
+                  disabled={!ready || !!busy.main || !!busy.roadmap}
+                  onRegenerate={() => handleRegenerateTurn(tIdx, false)}
+                  onRephrase={() => handleRegenerateTurn(tIdx, true)}
+                />
+              )}
             </article>
           );
         });
@@ -2378,14 +2529,20 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       className={`wl-explore-workspace wl-room-view-switch${drawer && entry && !branchFloating ? '' : ' no-branch'}`}
       style={{ '--branch-w': `${branchWidth}px` } as React.CSSProperties}
     >
-      {mobileSidebarOpen && (
-        <div
-          className="wl-mobile-drawer-backdrop"
-          aria-hidden="true"
-          onClick={() => setMobileSidebarOpen(false)}
-        />
-      )}
-      {sidebar}{teaching}
+      {mobileSidebarOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <>
+              <div
+                className="wl-mobile-drawer-backdrop"
+                aria-hidden="true"
+                onClick={() => setMobileSidebarOpen(false)}
+              />
+              {sidebar}
+            </>,
+            document.body
+          )
+        : sidebar}
+      {teaching}
       {drawer && entry && <SideBranchDrawer branches={entry.branches} activeBranchId={activeBranch}
         contextLang={foreignLang}
         floating={branchFloating}

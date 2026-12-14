@@ -5,6 +5,7 @@ import {
   Brain,
   BrainCircuit,
   Compass,
+  FileDown,
   Layers,
   Search,
   Trash2,
@@ -12,8 +13,10 @@ import {
 import { MemoryStudioSection } from '../components/MemoryStudioSection';
 import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SpeakButton } from '../components/SpeakButton';
+import { exportMentalModelToMarkdown, sanitizeFileName } from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
 import { inferStudyContextLang, isForeignLanguageStudy } from '../core/speech/tts';
+import { triggerFileDownload } from '../core/store/backup';
 import { useStore } from '../core/store/store';
 import { MentalModelCard, TeachingBlock } from '../core/types';
 
@@ -324,11 +327,28 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                         </button>
                       )}
                       <button
+                        type="button"
                         className="wl-win-btn"
+                        title="导出为 Markdown 笔记"
+                        aria-label="导出笔记"
+                        onClick={() => {
+                          const md = exportMentalModelToMarkdown(model);
+                          triggerFileDownload(
+                            `${sanitizeFileName(model.title)}.md`,
+                            md,
+                            'text/markdown;charset=utf-8'
+                          );
+                          navigator.clipboard?.writeText(md).catch(() => {});
+                        }}
+                      >
+                        <FileDown size={14} />
+                      </button>
+                      <button
+                        className="wl-icon-hit"
                         title="移出模型库"
                         onClick={() => deleteMentalModel(model.id)}
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={16} />
                       </button>
                     </div>
                   </div>

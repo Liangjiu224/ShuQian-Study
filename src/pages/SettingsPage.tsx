@@ -5,10 +5,9 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   ClipboardPaste,
   Crop,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -25,18 +24,24 @@ import {
   Sparkles,
   Trash2,
   Type,
+  UploadCloud,
   UserRound,
   Wifi,
   XCircle,
-  Zap,
 } from '../components/ShuQianIcons';
-import { SmoothAccordion, SmoothCollapse } from '../components/SmoothCollapse';
+import { SmoothAccordion } from '../components/SmoothCollapse';
 import { VoiceStudioSection } from '../components/VoiceStudioSection';
 import { WallpaperCropModal } from '../components/WallpaperCropModal';
 import { testProviderConnection } from '../core/ai/client';
 import { detectClipboardApiKey, MAIN_API_PRESETS, VISION_API_PRESETS } from '../core/ai/presets';
 import { getDict } from '../core/i18n/translations';
 import { getDataLocationLabel, isDesktopElectron } from '../core/platform';
+import {
+  createDatabaseBackupJson,
+  MergeStats,
+  parseDatabaseBackup,
+  triggerFileDownload,
+} from '../core/store/backup';
 import { useStore } from '../core/store/store';
 import {
   applyAppearanceToDocument,
@@ -67,6 +72,7 @@ import {
   ThemePresetId,
   UiLayoutStyle,
   VisionProviderConfig,
+  WarmLampDatabase,
 } from '../core/types';
 
 async function readFileAsDataUrl(file: File): Promise<string> {
@@ -183,7 +189,7 @@ async function extractPaletteFromImage(dataUrl: string): Promise<{
 export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
   initialTab = 'appearance',
 }) => {
-  const { db, loaded, updateSettings } = useStore();
+  const { db, loaded, updateSettings, importBackupData } = useStore();
   const { mainProvider, visionProvider, savedMainProviders, savedVisionProviders, ocrMode, studentProfile, appearance } =
     db.settings;
 
@@ -284,9 +290,17 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
   const [customPresetName, setCustomPresetName] = useState('');
   const [includeBgInPreset, setIncludeBgInPreset] = useState(true);
   const [presetToast, setPresetToast] = useState('');
-  const [guideOpen, setGuideOpen] = useState(false);
-  const [pkceLoading, setPkceLoading] = useState(false);
-  const [pkceMessage, setPkceMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [backupIncludeKeys, setBackupIncludeKeys] = useState(false);
+  const [backupPending, setBackupPending] = useState<{
+    filename: string;
+    data: WarmLampDatabase;
+    exportedAt?: number;
+    includesApiKeys?: boolean;
+    importSettings: boolean;
+    importApiKeys: boolean;
+  } | null>(null);
+  const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [clipboardCandidate, setClipboardCandidate] = useState<{ key: string; hintProvider?: string } | null>(null);
   const dismissedClipboardKey = useRef('');
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
@@ -438,58 +452,53 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
     await runMainConnectionTest(nextProvider);
   };
 
-  const handleOpenRouterPkce = async () => {
-    if (!window.warmlamp?.startOpenRouterPkce) {
-      openExternalUrl('https://openrouter.ai/keys');
-      return;
-    }
-    setPkceLoading(true);
-    setPkceMessage({ ok: true, text: '已打开浏览器授权页，请登录 OpenRouter 并点击同意授权，密钥将自动填回…' });
-    const res = await window.warmlamp.startOpenRouterPkce();
-    setPkceLoading(false);
-    if (res.canceled) {
-      setPkceMessage(null);
-      return;
-    }
-    if (res.ok && res.apiKey) {
-      const orPreset = MAIN_API_PRESETS.find((p) => p.id === 'openrouter')!;
-      const nextProvider: ProviderConfig = {
-        ...mainDraft,
-        presetId: orPreset.id,
-        name: orPreset.name,
-        baseUrl: orPreset.baseUrl,
-        model: orPreset.defaultModel,
-        apiKey: res.apiKey,
-      };
-      setMainDraft(nextProvider);
-      mainDraftCacheRef.current[nextProvider.presetId] = nextProvider;
-      updateSettings((prev) => {
-        const nextSavedMain: Record<string, SavedProviderEntry> = { ...(prev.savedMainProviders || {}) };
-        if (prev.mainProvider.presetId && isProviderConfigured(prev.mainProvider)) {
-          nextSavedMain[prev.mainProvider.presetId] = {
-            baseUrl: prev.mainProvider.baseUrl,
-            apiKey: prev.mainProvider.apiKey,
-            model: prev.mainProvider.model,
-            temperature: prev.mainProvider.temperature,
-          };
-        }
-        nextSavedMain[nextProvider.presetId] = {
-          baseUrl: nextProvider.baseUrl,
-          apiKey: nextProvider.apiKey,
-          model: nextProvider.model,
-          temperature: nextProvider.temperature,
-        };
-        return { ...prev, mainProvider: nextProvider, savedMainProviders: nextSavedMain };
-      });
-      flashMainSaveToast(`已保存并启用 OpenRouter 免费密钥`);
-      setPkceMessage({ ok: true, text: '已自动获取并保存 OpenRouter 免费密钥！正在验证连通性…' });
-      const testRes = await runMainConnectionTest(nextProvider);
-      if (testRes?.ok) {
-        setPkceMessage({ ok: true, text: '一键获取成功且连通验证通过！现在可以直接开始学习啦。' });
+  const handleExportBackup = () => {
+    const json = createDatabaseBackupJson(db, { includeApiKeys: backupIncludeKeys });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const filename = `ShuQian-Backup-${stamp}.json`;
+    triggerFileDownload(filename, json, 'application/json;charset=utf-8');
+    setBackupMsg({
+      ok: true,
+      text: `已导出完整备份「${filename}」（${backupIncludeKeys ? '含 API 密钥' : '已安全剔除密钥'}），可在手机端或另一台电脑导入合并。`,
+    });
+  };
+
+  const handleBackupFileSelected = async (file: File | null | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseDatabaseBackup(text);
+      if (!parsed.ok) {
+        setBackupMsg({ ok: false, text: parsed.error });
+        setBackupPending(null);
+        return;
       }
-    } else {
-      setPkceMessage({ ok: false, text: res.error || '未能获取密钥，请检查网络或尝试国内免费平台（智谱/魔搭）。' });
+      setBackupPending({
+        filename: file.name,
+        data: parsed.data,
+        exportedAt: parsed.exportedAt,
+        includesApiKeys: parsed.includesApiKeys,
+        importSettings: false,
+        importApiKeys: false,
+      });
+      setBackupMsg(null);
+    } catch {
+      setBackupMsg({ ok: false, text: '读取备份文件失败，请重试。' });
     }
+  };
+
+  const handleApplyBackupImport = (mode: 'merge' | 'replace') => {
+    if (!backupPending) return;
+    const stats: MergeStats = importBackupData(backupPending.data, {
+      mode,
+      importSettings: backupPending.importSettings,
+      importApiKeys: backupPending.importApiKeys,
+    });
+    setBackupPending(null);
+    setBackupMsg({
+      ok: true,
+      text: `${mode === 'merge' ? '已智能合并双端记录' : '已按备份恢复数据'}：书桌 ${stats.materials} 份 · 对话 ${stats.chats} 组 · 探索 ${stats.explorations} 项 · 模型 ${stats.models} 条 · 记忆 ${stats.memories} 条。`,
+    });
   };
 
   const handleChooseDataDir = async () => {
@@ -1361,7 +1370,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                             title={`删除预设「${preset.name}」`}
                             aria-label={`删除预设 ${preset.name}`}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={15} />
                           </button>
 
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -1460,7 +1469,10 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                     className={`wl-seg-btn ${effAppearance.ambientMotion !== false ? 'active' : ''}`}
                     onClick={() => setAppearance({ ambientMotion: true })}
                   >
-                    ✨ {t.ambientMotionOn}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Sparkles size={14} />
+                      <span>{t.ambientMotionOn}</span>
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1636,7 +1648,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minWidth: 0 }}>
                         <strong style={{ fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {preset.emoji} {preset.name}
+                          {preset.name}
                         </strong>
                         {effAppearance.themeId === preset.id && (
                           <Check size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
@@ -1810,151 +1822,34 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
         })()}
 
         {settingsTab === 'api' && (
-          <div key="settings-api" className="wl-tab-panel" style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-        {/* 0. Beginner Free-API Onboarding & One-Click Guide */}
-        <section className="wl-card" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <BookOpen size={18} color="var(--accent)" />
-              <strong style={{ fontSize: 16 }}>新手零费用上手指南（免费 API 优先推荐）</strong>
-              <span className="wl-tag ok">学生友好 · 免费可用</span>
+          <div key="settings-api" className="wl-tab-panel" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {clipboardCandidate && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, padding: '10px 14px', borderRadius: 12, background: 'var(--ok-soft)', border: '1px solid var(--ok-border)' }}>
+            <div style={{ fontSize: 13, color: 'var(--ink)' }}>
+              <ClipboardPaste size={14} style={{ display: 'inline', marginRight: 6, color: 'var(--ok)' }} />
+              检测到剪贴板中的 API 密钥：<code>{clipboardCandidate.key.slice(0, 8)}••••{clipboardCandidate.key.slice(-4)}</code>
+              {clipboardCandidate.hintProvider ? `（自动识别为 ${MAIN_API_PRESETS.find((p) => p.id === clipboardCandidate.hintProvider)?.name || clipboardCandidate.hintProvider}）` : ''}
             </div>
-            <button
-              type="button"
-              className="wl-btn wl-btn-ghost wl-btn-sm"
-              onClick={() => setGuideOpen((v) => !v)}
-            >
-              {guideOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              <span>{guideOpen ? '收起获取教程' : '展开免费领取教程'}</span>
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '12px 15px', borderRadius: 12, background: 'var(--card-bg-accent)', border: '1px solid var(--accent-border)' }}>
-            <div style={{ fontSize: 13.5, lineHeight: 1.65 }}>
-              <strong>想省去复制粘贴？</strong>
-              <span style={{ color: 'var(--ink-2)', marginLeft: 6 }}>
-                OpenRouter 官方支持安全 OAuth 授权，点击下方按钮登录授权后<strong>自动填回免费密钥</strong>；国内直连用户推荐下方「智谱 GLM-4-Flash（永久免费）」或「魔搭（每日 2000 次免费）」，复制密钥切回舒芊即可自动识别一键填入。
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="wl-btn wl-btn-ok wl-btn-sm" onClick={() => void handleApplyClipboardKey()}>
+                一键填入并测通
+              </button>
               <button
                 type="button"
-                className="wl-btn wl-btn-primary wl-btn-sm"
-                disabled={pkceLoading}
-                onClick={() => void handleOpenRouterPkce()}
+                className="wl-btn wl-btn-ghost wl-btn-sm"
+                onClick={() => {
+                  dismissedClipboardKey.current = clipboardCandidate.key;
+                  setClipboardCandidate(null);
+                }}
               >
-                <Zap size={14} />
-                <span>{pkceLoading ? '等待浏览器授权中…' : '一键获取 OpenRouter 免费密钥'}</span>
+                忽略
               </button>
-              {pkceLoading && window.warmlamp?.cancelOpenRouterPkce && (
-                <button
-                  type="button"
-                  className="wl-btn wl-btn-ghost wl-btn-sm"
-                  onClick={() => window.warmlamp?.cancelOpenRouterPkce?.()}
-                >
-                  取消
-                </button>
-              )}
             </div>
           </div>
+        )}
 
-          {pkceMessage && (
-            <div style={{ fontSize: 13, fontWeight: 600, color: pkceMessage.ok ? 'var(--ok)' : 'var(--err)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              {pkceMessage.ok ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
-              <span>{pkceMessage.text}</span>
-            </div>
-          )}
-
-          {clipboardCandidate && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, padding: '10px 14px', borderRadius: 12, background: 'var(--ok-soft)', border: '1px solid var(--ok-border)' }}>
-              <div style={{ fontSize: 13, color: 'var(--ink)' }}>
-                <ClipboardPaste size={14} style={{ display: 'inline', marginRight: 6, color: 'var(--ok)' }} />
-                检测到剪贴板中的 API 密钥：<code>{clipboardCandidate.key.slice(0, 8)}••••{clipboardCandidate.key.slice(-4)}</code>
-                {clipboardCandidate.hintProvider ? `（自动识别为 ${MAIN_API_PRESETS.find((p) => p.id === clipboardCandidate.hintProvider)?.name || clipboardCandidate.hintProvider}）` : ''}
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="wl-btn wl-btn-ok wl-btn-sm" onClick={() => void handleApplyClipboardKey()}>
-                  一键填入并测通
-                </button>
-                <button
-                  type="button"
-                  className="wl-btn wl-btn-ghost wl-btn-sm"
-                  onClick={() => {
-                    dismissedClipboardKey.current = clipboardCandidate.key;
-                    setClipboardCandidate(null);
-                  }}
-                >
-                  忽略
-                </button>
-              </div>
-            </div>
-          )}
-
-          <SmoothCollapse open={guideOpen}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
-              {MAIN_API_PRESETS.filter((p) => p.isFree && p.freeSteps?.length).map((p) => (
-                <div
-                  key={p.id}
-                  style={{
-                    padding: '13px 15px',
-                    borderRadius: 13,
-                    background: 'var(--card-bg-sub)',
-                    border: '1px solid var(--rule)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <strong style={{ fontSize: 13.8 }}>{p.name}</strong>
-                    <span className="wl-tag accent" style={{ fontSize: 11 }}>{p.domestic ? '国内直连' : '海外直连'}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 600 }}>{p.freeQuota}</div>
-                  <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12.2, color: 'var(--ink-2)', lineHeight: 1.65, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    {p.freeSteps!.map((stepText, idx) => (
-                      <li key={idx}>{stepText}</li>
-                    ))}
-                  </ol>
-                  <div style={{ marginTop: 'auto', paddingTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {p.supportsOAuthPkce ? (
-                      <button
-                        type="button"
-                        className="wl-btn wl-btn-primary wl-btn-sm"
-                        disabled={pkceLoading}
-                        onClick={() => void handleOpenRouterPkce()}
-                      >
-                        <Zap size={13} />
-                        <span>一键自动获取</span>
-                      </button>
-                    ) : p.consoleUrl ? (
-                      <button
-                        type="button"
-                        className="wl-btn wl-btn-soft wl-btn-sm"
-                        onClick={() => {
-                          selectMainPreset(p.id);
-                          openExternalUrl(p.consoleUrl);
-                        }}
-                      >
-                        <ExternalLink size={13} />
-                        <span>{p.consoleLabel || '去官网领取'}</span>
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="wl-btn wl-btn-ghost wl-btn-sm"
-                      onClick={() => selectMainPreset(p.id)}
-                    >
-                      选用此预设
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </SmoothCollapse>
-        </section>
-
-        {/* 1. Main Teaching AI Provider */}
-        <section className="wl-card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {/* 1. Main Teaching AI Provider (Promoted to Top Screen in 1A) */}
+        <section className="wl-card wl-settings-card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 15 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <KeyRound size={18} color="var(--accent)" />
@@ -2040,17 +1935,6 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
             <div style={{ fontSize: 13, color: 'var(--ink-2)', background: 'var(--card-bg-sub)', padding: '10px 13px', borderRadius: 11, border: '1px solid var(--rule-soft)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
               <span style={{ flex: '1 1 200px', minWidth: 0 }}>{currentMainPreset.hint}</span>
               <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                {currentMainPreset.supportsOAuthPkce && (
-                  <button
-                    type="button"
-                    className="wl-btn wl-btn-primary wl-btn-sm"
-                    disabled={pkceLoading}
-                    onClick={() => void handleOpenRouterPkce()}
-                  >
-                    <Zap size={13} />
-                    <span>{pkceLoading ? '等待授权…' : '一键获取免费 Key'}</span>
-                  </button>
-                )}
                 {currentMainPreset.consoleUrl && (
                   <button
                     type="button"
@@ -2193,8 +2077,70 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
           </div>
         </section>
 
+        {/* Compact Default-Collapsed Free API Tutorial Drawer Below Main API (1A) */}
+        <SmoothAccordion
+          variant="card"
+          summary={
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <BookOpen size={16} color="var(--accent)" />
+              <strong style={{ fontSize: '0.96rem' }}>免费 AI 密钥领取指南（智谱永久免费 · 魔搭等）</strong>
+              <span className="wl-tag ok wl-hide-mobile">学生友好 · 复制 Key 回舒芊自动填入</span>
+            </div>
+          }
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+            {MAIN_API_PRESETS.filter((p) => p.isFree && p.freeSteps?.length).map((p) => (
+              <div
+                key={p.id}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  background: 'var(--card-bg-sub)',
+                  border: '1px solid var(--rule)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <strong style={{ fontSize: 13.5 }}>{p.name}</strong>
+                  <span className="wl-tag accent" style={{ fontSize: 11 }}>{p.domestic ? '国内直连' : '海外直连'}</span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ok)', fontWeight: 600 }}>{p.freeQuota}</div>
+                <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {p.freeSteps!.map((stepText, idx) => (
+                    <li key={idx}>{stepText}</li>
+                  ))}
+                </ol>
+                <div style={{ marginTop: 'auto', paddingTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {p.consoleUrl && (
+                    <button
+                      type="button"
+                      className="wl-btn wl-btn-soft wl-btn-sm"
+                      onClick={() => {
+                        selectMainPreset(p.id);
+                        openExternalUrl(p.consoleUrl);
+                      }}
+                    >
+                      <ExternalLink size={13} />
+                      <span>{p.consoleLabel || '去官网领取'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn-ghost wl-btn-sm"
+                    onClick={() => selectMainPreset(p.id)}
+                  >
+                    选用此预设
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SmoothAccordion>
+
         {/* 2. Dual-Channel Image/Exam OCR & Vision API */}
-        <section className="wl-card" style={{ padding: '22px 24px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <section className="wl-card wl-settings-card" style={{ padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 15 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <ScanEye size={18} color="var(--accent)" />
             <strong style={{ fontSize: 16 }}>2. 试卷图片识题通道（双通道兼容 DeepSeek）</strong>
@@ -2529,6 +2475,110 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
           {dataDirMsg && (
             <div style={{ fontSize: 12.5, color: 'var(--ok)', fontWeight: 600 }}>{dataDirMsg}</div>
           )}
+
+          {/* U1: Cross-Device Export & Smart Merge Backup */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '13px 14px',
+              borderRadius: 12,
+              background: 'var(--card-bg-sub)',
+              border: '1px solid var(--rule)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 14 }}>跨设备数据备份与智能合并（电脑 ↔ 手机）</strong>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={backupIncludeKeys}
+                  onChange={(e) => setBackupIncludeKeys(e.target.checked)}
+                />
+                <span>导出时包含 API 密钥</span>
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="wl-btn wl-btn-soft wl-btn-sm" onClick={handleExportBackup}>
+                <Download size={14} />
+                <span>导出完整备份 (.json)</span>
+              </button>
+              <button
+                type="button"
+                className="wl-btn wl-btn-ghost wl-btn-sm"
+                onClick={() => backupInputRef.current?.click()}
+              >
+                <UploadCloud size={14} />
+                <span>导入备份合并 / 恢复</span>
+              </button>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  void handleBackupFileSelected(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            {backupPending && (
+              <div
+                style={{
+                  padding: '11px 12px',
+                  borderRadius: 11,
+                  background: 'var(--sheet)',
+                  border: '1.5px solid var(--accent-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 12.8, fontWeight: 600 }}>
+                  准备导入「{backupPending.filename}」：含书桌 {backupPending.data.materials.length} 份、对话 {(backupPending.data.chats || []).length} 组、探索 {backupPending.data.explorations.length} 项、模型 {backupPending.data.mentalModels.length} 条、记忆 {(backupPending.data.learnerMemories || []).length} 条
+                </div>
+                <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--ink-2)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={backupPending.importSettings}
+                      onChange={(e) => setBackupPending((p) => (p ? { ...p, importSettings: e.target.checked } : p))}
+                    />
+                    <span>同步外观与伴学设置</span>
+                  </label>
+                  {backupPending.includesApiKeys && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={backupPending.importApiKeys}
+                        onChange={(e) => setBackupPending((p) => (p ? { ...p, importApiKeys: e.target.checked } : p))}
+                      />
+                      <span>覆盖导入其中的 API 密钥</span>
+                    </label>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="wl-btn wl-btn-primary wl-btn-sm" onClick={() => handleApplyBackupImport('merge')}>
+                    智能合并到当前设备（推荐）
+                  </button>
+                  <button type="button" className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => handleApplyBackupImport('replace')}>
+                    全量覆盖恢复
+                  </button>
+                  <button type="button" className="wl-btn wl-btn-ghost wl-btn-sm" onClick={() => setBackupPending(null)}>
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {backupMsg && (
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: backupMsg.ok ? 'var(--ok)' : 'var(--err)' }}>
+                {backupMsg.text}
+              </div>
+            )}
+          </div>
         </section>
           </div>
         )}

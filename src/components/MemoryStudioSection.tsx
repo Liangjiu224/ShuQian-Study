@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { AutoGrowField } from './AutoGrowField';
 import {
   ArrowUpRight,
   Brain,
@@ -226,34 +227,32 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
           value={newSubject}
           onChange={(e) => setNewSubject(e.target.value)}
         />
-        <input
-          className="wl-input"
-          aria-label="知识点名称"
-          style={{ flex: '1 1 160px', minWidth: 140, padding: '6px 10px', fontSize: 12.5 }}
-          placeholder="知识点或习惯（如：对数换底公式 / 喜欢先看生活类比）"
-          value={newConcept}
-          onChange={(e) => setNewConcept(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              handleAddManual();
-            }
-          }}
-        />
-        <input
-          className="wl-input"
-          aria-label="具体说明"
-          style={{ flex: '1.2 1 180px', minWidth: 150, padding: '6px 10px', fontSize: 12.5 }}
-          placeholder="补充细节（选填，如：能熟练消元，不用重复讲）"
-          value={newDetail}
-          onChange={(e) => setNewDetail(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              handleAddManual();
-            }
-          }}
-        />
+        <div style={{ flex: '1 1 160px', minWidth: 140 }}>
+          <AutoGrowField
+            minRows={1}
+            submitOnEnter
+            ariaLabel="知识点名称"
+            modalTitle="编辑记忆知识点或习惯"
+            style={{ fontSize: 12.5 }}
+            placeholder="知识点或习惯（如：对数换底公式 / 喜欢先看生活类比）"
+            value={newConcept}
+            onChange={setNewConcept}
+            onSubmit={handleAddManual}
+          />
+        </div>
+        <div style={{ flex: '1.2 1 180px', minWidth: 150 }}>
+          <AutoGrowField
+            minRows={1}
+            submitOnEnter
+            ariaLabel="具体说明"
+            modalTitle="编辑记忆补充细节"
+            style={{ fontSize: 12.5 }}
+            placeholder="补充细节（选填，如：能熟练消元，不用重复讲）"
+            value={newDetail}
+            onChange={setNewDetail}
+            onSubmit={handleAddManual}
+          />
+        </div>
         <button
           type="button"
           className="wl-btn wl-btn-soft wl-btn-sm"

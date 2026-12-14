@@ -1,18 +1,19 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BrainCircuit, Compass, Copy, Home, Minus, Moon, Settings, Square, Sun, X } from './ShuQianIcons';
+import { BrainCircuit, Compass, Copy, Home, MessageCircle, Minus, Moon, Search, Settings, Square, Sun, X } from './ShuQianIcons';
 import { getDict } from '../core/i18n/translations';
 import { isDesktopElectron } from '../core/platform';
 import { useStore } from '../core/store/store';
 import { isAppearanceDark, normalizeAppearance } from '../core/theme/themes';
 import { ThemePresetId } from '../core/types';
 
-export type NavTab = 'home' | 'explore' | 'models' | 'settings';
+export type NavTab = 'home' | 'explore' | 'chat' | 'models' | 'settings';
 export type RouteDirection = 'forward' | 'backward' | 'fade';
 
 interface TitleBarProps {
   activeTab: NavTab;
   onNavigate: (tab: NavTab) => void;
   onOpenApiSettings?: () => void;
+  onOpenSearch?: () => void;
   transitionNonce?: number;
   transitionDir?: RouteDirection;
 }
@@ -20,6 +21,7 @@ interface TitleBarProps {
 const NAV_ITEMS: Array<{ id: NavTab; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }> = [
   { id: 'home', icon: Home },
   { id: 'explore', icon: Compass },
+  { id: 'chat', icon: MessageCircle },
   { id: 'models', icon: BrainCircuit },
   { id: 'settings', icon: Settings },
 ];
@@ -28,6 +30,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   activeTab,
   onNavigate,
   onOpenApiSettings,
+  onOpenSearch,
   transitionNonce = 0,
   transitionDir = 'fade',
 }) => {
@@ -52,6 +55,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const pillRefs = useRef<Record<NavTab, HTMLButtonElement | null>>({
     home: null,
     explore: null,
+    chat: null,
     models: null,
     settings: null,
   });
@@ -111,6 +115,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const navLabels: Record<NavTab, string> = {
     home: t.navDesk,
     explore: t.navExplore,
+    chat: t.navChat,
     models: t.navModels,
     settings: t.navSettings,
   };
@@ -162,6 +167,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </nav>
 
       <div className="wl-titlebar-right wl-no-drag">
+        {onOpenSearch && (
+          <button
+            type="button"
+            className="wl-search-trigger-btn"
+            onClick={onOpenSearch}
+            title="全库快捷搜索 (Ctrl+K)"
+            aria-label="全库快捷搜索"
+          >
+            <Search size={15} />
+            <span className="wl-search-trigger-label">搜索</span>
+          </button>
+        )}
         <button
           className="wl-mode-toggle"
           onClick={handleToggleDayNight}
@@ -227,11 +244,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ activeTab, onN
   const { db } = useStore();
   const effAppearance = normalizeAppearance(db.settings.appearance);
   const t = getDict(effAppearance.language);
-  const navLabels: Record<NavTab, string> = {
-    home: t.navDesk,
-    explore: t.navExplore,
-    models: t.navModels,
-    settings: t.navSettings,
+  const mobileLabels: Record<NavTab, string> = {
+    home: '书桌',
+    explore: '探索',
+    chat: '对话',
+    models: '模型',
+    settings: '设置',
   };
 
   return (
@@ -249,7 +267,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ activeTab, onN
             <span className="wl-mobile-nav-pill">
               <Icon size={19} strokeWidth={active ? 2.2 : 1.85} />
             </span>
-            <span className="wl-mobile-nav-label">{navLabels[id]}</span>
+            <span className="wl-mobile-nav-label">{mobileLabels[id]}</span>
           </button>
         );
       })}

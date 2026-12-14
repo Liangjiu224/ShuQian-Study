@@ -20,6 +20,7 @@ export interface UIStrings {
   brandSubtitle: string;
   navDesk: string;
   navExplore: string;
+  navChat: string;
   navModels: string;
   navSettings: string;
   noApi: string;
@@ -108,6 +109,7 @@ const ZH_CN: UIStrings = {
   brandSubtitle: 'SHUQIAN · 银杏书签',
   navDesk: '书桌',
   navExplore: '自由探索',
+  navChat: '对话',
   navModels: '思维模型',
   navSettings: '设置',
   noApi: '未配置 API',
@@ -145,7 +147,7 @@ const ZH_CN: UIStrings = {
   ambientMotionOn: '开启（轻柔漂浮）',
   ambientMotionOff: '静态关闭',
   resetJournalDefault: '恢复默认手账配置',
-  customThemeTitle: '🎨 自由自定义配色',
+  customThemeTitle: '自由自定义配色',
   customThemeDesc: '自由搭配纸面底色、卡片色与主强调色，可叠加任意壁纸',
   motionAndBgSection: '动效节奏、卡片边缘与页面质感',
   fadeSpeedLabel: '切页渐入：',
@@ -198,6 +200,7 @@ const EN: UIStrings = {
   brandSubtitle: 'GINKGO STUDY',
   navDesk: 'Desk',
   navExplore: 'Explore',
+  navChat: 'Chat',
   navModels: 'Mental Models',
   navSettings: 'Settings',
   noApi: 'API Not Set',
@@ -235,7 +238,7 @@ const EN: UIStrings = {
   ambientMotionOn: 'Gentle Motion On',
   ambientMotionOff: 'Static Off',
   resetJournalDefault: 'Reset Journal Default',
-  customThemeTitle: '🎨 Custom Colors',
+  customThemeTitle: 'Custom Colors',
   customThemeDesc: 'Pick your own paper, card, and accent colors with any wallpaper.',
   motionAndBgSection: 'Transitions, Card Edges & Glass Opacity',
   fadeSpeedLabel: 'Page Fade:',
@@ -288,6 +291,7 @@ const JA: UIStrings = {
   brandSubtitle: 'SHUQIAN · 銀杏の栞',
   navDesk: '書斎',
   navExplore: '自由探索',
+  navChat: 'チャット',
   navModels: '思考モデル',
   navSettings: '設定',
   noApi: 'API 未設定',
@@ -325,7 +329,7 @@ const JA: UIStrings = {
   ambientMotionOn: 'オン（やさしい動き）',
   ambientMotionOff: '静止オフ',
   resetJournalDefault: '手帳デフォルトに戻す',
-  customThemeTitle: '🎨 カスタム配色',
+  customThemeTitle: 'カスタム配色',
   customThemeDesc: '背景色・カード色・アクセント色を自由に組み合わせられます',
   motionAndBgSection: '切替アニメ・カード枠線・透過質感',
   fadeSpeedLabel: 'フェード速度：',
@@ -377,6 +381,7 @@ const KO: UIStrings = {
   brandSubtitle: 'SHUQIAN · 은행잎 책갈피',
   navDesk: '책상',
   navExplore: '자유 탐색',
+  navChat: '대화',
   navModels: '사고 모델',
   navSettings: '설정',
   noApi: 'API 미설정',
@@ -414,7 +419,7 @@ const KO: UIStrings = {
   ambientMotionOn: '켜짐 (은은한 움직임)',
   ambientMotionOff: '꺼짐 (정적)',
   resetJournalDefault: '기본 다이어리 테마 복원',
-  customThemeTitle: '🎨 사용자 지정 색상',
+  customThemeTitle: '사용자 지정 색상',
   customThemeDesc: '배경색, 카드색, 강조색을 자유롭게 조합하세요',
   motionAndBgSection: '전환 효과 · 카드 테두리 · 투명도 질감',
   fadeSpeedLabel: '페이드 속도:',
@@ -466,6 +471,7 @@ const RU: UIStrings = {
   brandSubtitle: 'ЗАКЛАДКА ГИНКГО',
   navDesk: 'Стол',
   navExplore: 'Исследование',
+  navChat: 'Чат',
   navModels: 'Модели',
   navSettings: 'Настройки',
   noApi: 'API не задан',
@@ -503,7 +509,7 @@ const RU: UIStrings = {
   ambientMotionOn: 'Вкл. (плавно)',
   ambientMotionOff: 'Выкл. (статика)',
   resetJournalDefault: 'Сбросить к теме «Дневник»',
-  customThemeTitle: '🎨 Своя палитра',
+  customThemeTitle: 'Своя палитра',
   customThemeDesc: 'Настройте цвета фона, карточек и акцентов с любыми обоями',
   motionAndBgSection: 'Анимация, рамки карточек и прозрачность',
   fadeSpeedLabel: 'Плавность:',
