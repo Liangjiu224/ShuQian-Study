@@ -1012,3 +1012,37 @@ export const PanelLeft = makeIcon('DockLeftIcon', () => (
     <rect x="3.8" y="4.8" width="5.8" height="14.4" rx="1.2" fill="currentColor" fillOpacity="0.18" stroke="none" />
   </>
 ));
+
+/** 局域网配对二维码 */
+export const QrCode = makeIcon('LanQrSealIcon', () => (
+  <>
+    <rect x="3.8" y="3.8" width="6.2" height="6.2" rx="1.3" fill="currentColor" fillOpacity="0.14" />
+    <rect x="14" y="3.8" width="6.2" height="6.2" rx="1.3" fill="currentColor" fillOpacity="0.14" />
+    <rect x="3.8" y="14" width="6.2" height="6.2" rx="1.3" fill="currentColor" fillOpacity="0.14" />
+    <rect x="6" y="6" width="1.8" height="1.8" fill="currentColor" stroke="none" />
+    <rect x="16.2" y="6" width="1.8" height="1.8" fill="currentColor" stroke="none" />
+    <rect x="6" y="16.2" width="1.8" height="1.8" fill="currentColor" stroke="none" />
+    <path d="M14 14h2.5v2.5M19.8 14v2.2M14 19.8h2.2M17.5 18.2h2.3v1.6" />
+  </>
+));
+
+/** 手机端同步终端 */
+export const Smartphone = makeIcon('MobileHandsetIcon', () => (
+  <>
+    <rect x="6.6" y="3.2" width="10.8" height="17.6" rx="2.4" fill="currentColor" fillOpacity="0.09" />
+    <path d="M10.4 6.2h3.2" strokeOpacity="0.55" />
+    <circle cx="12" cy="17.6" r="0.95" fill="currentColor" stroke="none" />
+  </>
+));
+
+/** 镜头扫码 */
+export const Camera = makeIcon('LensCameraIcon', () => (
+  <>
+    <path
+      d="M4.2 8.6a2 2 0 0 1 2-2h2.1l1.2-1.8h5l1.2 1.8h2.1a2 2 0 0 1 2 2v8.2a2 2 0 0 1-2 2H6.2a2 2 0 0 1-2-2V8.6z"
+      fill="currentColor"
+      fillOpacity="0.09"
+    />
+    <circle cx="12" cy="12.8" r="3.1" fill="currentColor" fillOpacity="0.16" />
+  </>
+));

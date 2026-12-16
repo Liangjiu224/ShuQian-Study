@@ -20,6 +20,7 @@ export interface AutoGrowComposerProps {
   enableExpandModal?: boolean;
   topSlot?: React.ReactNode;
   bottomLeftSlot?: React.ReactNode;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
 /**
@@ -44,8 +45,10 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   enableExpandModal = false,
   topSlot,
   bottomLeftSlot,
+  textareaRef,
 }) => {
-  const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const internalTaRef = useRef<HTMLTextAreaElement | null>(null);
+  const taRef = textareaRef || internalTaRef;
   const modalTaRef = useRef<HTMLTextAreaElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);

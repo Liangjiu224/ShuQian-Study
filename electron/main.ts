@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { LocalTtsManager, LocalTtsPackId } from './local-tts';
+import { LanSyncServer } from './lan-sync-server';
 
 const STORE_FILENAME = 'warmlamp-data.json';
 const DATA_DIR_CONFIG = 'data-dir.json';
@@ -476,6 +477,44 @@ function onReady() {
       return '';
     }
   });
+  ipcMain.handle('web:fetch-article', async (_event, rawUrl: string) => {
+    try {
+      const target = String(rawUrl || '').trim();
+      if (!isSafeExternalHttpUrl(target)) {
+        return { ok: false, error: '仅支持 http:// 或 https:// 网页链接。' };
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 14000);
+      try {
+        const res = await fetch(target, {
+          signal: ctrl.signal,
+          redirect: 'follow',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          },
+        });
+        if (!res.ok) {
+          return { ok: false, error: `目标网页返回状态码 HTTP ${res.status}` };
+        }
+        const contentType = res.headers.get('content-type') || '';
+        const text = await res.text();
+        return {
+          ok: true,
+          html: text.slice(0, 1_800_000),
+          finalUrl: res.url || target,
+          contentType,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      const msg = (err as Error)?.name === 'AbortError' ? '抓取网页超时（超过 14 秒）' : (err as Error)?.message || '抓取网页失败';
+      return { ok: false, error: msg };
+    }
+  });
   ipcMain.handle('auth:openrouter-pkce', () => startOpenRouterPkceAuth());
   ipcMain.on('auth:openrouter-pkce-cancel', () => {
     if (activeOAuthCancel) {
@@ -517,7 +556,44 @@ function onReady() {
   ipcMain.handle('tts:cache-stats', () => ttsManager.getCacheStats());
   ipcMain.handle('tts:cache-clear', () => ttsManager.clearCache());
 
-  app.on('before-quit', () => ttsManager.unloadAll());
+  // 100% Local LAN Wi-Fi QR Dual-Device Sync IPC
+  const lanSyncServer = new LanSyncServer();
+
+  ipcMain.handle(
+    'lan-sync:start',
+    async (_e, params: { backupJson: string; ttlMs?: number }) => {
+      try {
+        const status = await lanSyncServer.start({
+          backupJson: String(params?.backupJson || ''),
+          appVersion: app.getVersion(),
+          ttlMs: typeof params?.ttlMs === 'number' ? params.ttlMs : undefined,
+          onPeerMerged: (mergedBackupJson) => {
+            mainWindow?.webContents.send('lan-sync:peer-merged', {
+              backupJson: mergedBackupJson,
+              receivedAt: Date.now(),
+            });
+          },
+        });
+        return { ok: true, status };
+      } catch (err) {
+        return { ok: false, error: (err as Error)?.message || '启动局域网同步口失败' };
+      }
+    }
+  );
+  ipcMain.handle('lan-sync:update', (_e, backupJson: string) => {
+    lanSyncServer.updateSnapshot(String(backupJson || ''));
+    return { ok: true, status: lanSyncServer.getStatus() };
+  });
+  ipcMain.handle('lan-sync:stop', async () => {
+    await lanSyncServer.stop();
+    return { ok: true, status: lanSyncServer.getStatus() };
+  });
+  ipcMain.handle('lan-sync:status', () => lanSyncServer.getStatus());
+
+  app.on('before-quit', () => {
+    ttsManager.unloadAll();
+    void lanSyncServer.stop();
+  });
 
   createMainWindow();
 

@@ -21,6 +21,7 @@ import {
   Zap,
 } from '../components/ShuQianIcons';
 import { AutoGrowComposer } from '../components/AutoGrowComposer';
+import { MemoryRecallPill } from '../components/MemoryRecallPill';
 import { QuickHintsBar } from '../components/QuickHintsBar';
 import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SelectionMenuState, SelectionToolbar } from '../components/SelectionToolbar';
@@ -43,7 +44,7 @@ import { useBackLayer } from '../core/navigation/back-stack';
 import { triggerFileDownload } from '../core/store/backup';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
 import {
-  buildMemoryContextForPrompt,
+  buildMemoryContextWithRecall,
   deriveLocalHandoffNote,
   distillTurnMemoriesWithAi,
   extractLocalMemorySignals,
@@ -160,6 +161,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const mainAbortRef = useRef<AbortController | null>(null);
   const branchAbortRef = useRef<AbortController | null>(null);
   const teachScrollRef = useRef<HTMLDivElement | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const lastAiTurnRef = useRef<HTMLElement | null>(null);
   const teachEndRef = useRef<HTMLDivElement | null>(null);
   const manualResetRef = useRef(false);
@@ -233,6 +235,54 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     mainAbortRef.current?.abort();
     branchAbortRef.current?.abort();
   }, []);
+
+  // Desktop StudyRoom shortcuts: Left/Right step whiteboard, `/` focus composer, `Esc` close side branch
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (typeof window !== 'undefined' && window.innerWidth <= 720) return;
+      // Do not hijack shortcuts while any modal, lightbox, or global search is open
+      if (document.querySelector('.wl-modal-backdrop, .wl-lightbox-backdrop, .wl-search-backdrop')) return;
+
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+
+      if (e.key === 'Escape') {
+        if (branchOpen) {
+          e.preventDefault();
+          setBranchOpen(false);
+        }
+        return;
+      }
+
+      if (inEditable) return;
+
+      if (e.key === '/') {
+        const input = composerInputRef.current;
+        if (input) {
+          e.preventDefault();
+          input.focus();
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const detail = { delta: (e.key === 'ArrowLeft' ? -1 : 1) as -1 | 1, handled: false };
+        window.dispatchEvent(new CustomEvent('shuqian:step-nav', { detail }));
+        if (detail.handled) {
+          e.preventDefault();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [branchOpen]);
 
   // Preserve the user's current scroll position while & after AI generates board content
   // (never forcibly jump to bottom when generation finishes, so reading isn't interrupted).
@@ -425,11 +475,19 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       hidden: opts?.hideUser || undefined,
       blocks: [],
     };
+    const memoryEnabled = db.settings.memory?.enabled !== false;
+    const { context: memoryContext, recall: memoryRecall } = buildMemoryContextWithRecall(
+      db.learnerMemories,
+      [material.subject, targetQ.subjectTag, targetQ.stem.slice(0, 120)].filter(Boolean).join(' '),
+      memoryEnabled
+    );
+
     const placeholderAi: TeachingTurn = {
       id: aiTurnId,
       role: 'assistant',
       createdAt: now + 1,
       blocks: [],
+      memoryRecall,
       streaming: true,
     };
 
@@ -446,12 +504,6 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setThinkingHint(false);
 
     try {
-      const memoryEnabled = db.settings.memory?.enabled !== false;
-      const memoryContext = buildMemoryContextForPrompt(
-        db.learnerMemories,
-        material.subject || targetQ.subjectTag,
-        memoryEnabled
-      );
       const messages = buildMainTeachingPrompt({
         question: targetQ,
         profile: db.settings.studentProfile,
@@ -1649,6 +1701,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                       data-turn-id={turn.id}
                       onMouseUp={() => handleMouseUpSelection('turn', turn.id)}
                     >
+                      {turn.memoryRecall && <MemoryRecallPill recall={turn.memoryRecall} />}
                       {turn.error && (
                         <div style={{ color: 'var(--err)', fontSize: 14, whiteSpace: 'pre-wrap' }}>
                           {turn.error}
@@ -1674,7 +1727,24 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                               onSaveModel={handleSaveModel}
                               onPracticeSimilar={() => openVerifyModal('quiz', true)}
                               onOpenVerify={() => openVerifyModal('feynman', false)}
-                              onNextStep={nextQ ? () => onSwitchQuestion(nextQ.id) : undefined}
+                              onNextStep={
+                                nextQ
+                                  ? () => {
+                                      if (
+                                        block.t === 'mastery_ready' &&
+                                        question.masteryStatus !== 'mastered' &&
+                                        question.masteryStatus !== 'verified'
+                                      ) {
+                                        updateQuestion(material.id, question.id, (prev) => ({
+                                          ...prev,
+                                          masteryStatus: prev.masteryStatus === 'mastered' ? 'mastered' : 'verified',
+                                          updatedAt: Date.now(),
+                                        }));
+                                      }
+                                      onSwitchQuestion(nextQ.id);
+                                    }
+                                  : undefined
+                              }
                               nextStepLabel={nextQ ? `进入${nextQ.indexLabel} →` : undefined}
                             />
                           ))}
@@ -1746,6 +1816,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               <QuickHintsBar hints={dynamicHints} disabled={mainStreaming} onSelect={runMainTurn} />
               <AutoGrowComposer
                 enableExpandModal
+                textareaRef={composerInputRef}
                 value={inputText}
                 onChange={setInputText}
                 onSubmit={handleSendMain}
@@ -1755,6 +1826,13 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 stopTitle="停止生成"
                 sendTitle="发送"
               />
+              <div className="wl-kbd-hint wl-hide-mobile" aria-hidden="true">
+                <span>← / → 翻白板步进</span>
+                <span>·</span>
+                <span>/ 聚焦输入</span>
+                <span>·</span>
+                <span>Esc 收起侧栏</span>
+              </div>
             </div>
           )}
         </main>

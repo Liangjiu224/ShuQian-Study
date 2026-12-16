@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { BrainCircuit, Compass, Copy, Home, MessageCircle, Minus, Moon, Search, Settings, Square, Sun, X } from './ShuQianIcons';
 import { getDict } from '../core/i18n/translations';
 import { isDesktopElectron } from '../core/platform';
@@ -50,48 +51,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     else lastDayThemeRef.current = effAppearance.themeId;
   }, [effAppearance.themeId, isDark]);
 
-  // Smooth gliding active pill indicator geometry (exact integer px -> zero text blur)
-  const navRef = useRef<HTMLElement | null>(null);
-  const pillRefs = useRef<Record<NavTab, HTMLButtonElement | null>>({
-    home: null,
-    explore: null,
-    chat: null,
-    models: null,
-    settings: null,
-  });
-  const [sliderStyle, setSliderStyle] = useState<{ left: number; width: number; ready: boolean }>({
-    left: 0,
-    width: 0,
-    ready: false,
-  });
-
   const hasApi =
     Boolean(db.settings.mainProvider.apiKey.trim()) ||
     db.settings.mainProvider.baseUrl.includes('127.0.0.1') ||
     db.settings.mainProvider.baseUrl.includes('localhost');
-
-  useLayoutEffect(() => {
-    const updateSlider = () => {
-      const btn = pillRefs.current[activeTab];
-      if (!btn) return;
-      const left = Math.round(btn.offsetLeft);
-      const width = Math.round(btn.offsetWidth);
-      setSliderStyle((prev) =>
-        prev.left === left && prev.width === width && prev.ready
-          ? prev
-          : { left, width, ready: true }
-      );
-    };
-
-    updateSlider();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSlider) : null;
-    if (ro && navRef.current) ro.observe(navRef.current);
-    window.addEventListener('resize', updateSlider);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', updateSlider);
-    };
-  }, [activeTab, effAppearance.fontFamily, effAppearance.fontScale]);
 
   useEffect(() => {
     if (!desktop || !window.warmlamp) return;
@@ -136,29 +99,25 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </span>
       </button>
 
-      <nav ref={navRef} className="wl-nav-pills wl-no-drag" aria-label="主导航">
-        {sliderStyle.ready && (
-          <span
-            className="wl-nav-slider"
-            aria-hidden="true"
-            style={{
-              left: `${sliderStyle.left}px`,
-              width: `${sliderStyle.width}px`,
-            }}
-          />
-        )}
+      <nav className="wl-nav-pills wl-no-drag" aria-label="主导航">
         {NAV_ITEMS.map(({ id, icon: Icon }) => {
           const active = activeTab === id;
           return (
             <button
               key={id}
-              ref={(el) => {
-                pillRefs.current[id] = el;
-              }}
+              type="button"
               className={`wl-nav-pill ${active ? 'active' : ''}`}
               aria-current={active ? 'page' : undefined}
               onClick={() => onNavigate(id)}
             >
+              {active && (
+                <motion.span
+                  layoutId="wl-primary-nav-slider"
+                  className="wl-nav-slider"
+                  aria-hidden="true"
+                  transition={{ type: 'spring', stiffness: 430, damping: 34, mass: 0.78 }}
+                />
+              )}
               <Icon size={17} strokeWidth={active ? 2.2 : 1.9} />
               <span>{navLabels[id]}</span>
             </button>
@@ -265,6 +224,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ activeTab, onN
             onClick={() => onNavigate(id)}
           >
             <span className="wl-mobile-nav-pill">
+              {active && (
+                <motion.span
+                  layoutId="wl-mobile-nav-pill-bg"
+                  className="wl-mobile-nav-pill-bg"
+                  aria-hidden="true"
+                  transition={{ type: 'spring', stiffness: 460, damping: 35, mass: 0.75 }}
+                />
+              )}
               <Icon size={19} strokeWidth={active ? 2.2 : 1.85} />
             </span>
             <span className="wl-mobile-nav-label">{mobileLabels[id]}</span>

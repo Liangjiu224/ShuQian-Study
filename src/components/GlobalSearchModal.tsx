@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Brain, BrainCircuit, Compass, MessageCircle, Search, X } from './ShuQianIcons';
+import { BookOpen, Brain, BrainCircuit, Compass, MessageCircle, Search, X, Zap } from './ShuQianIcons';
 import { useBackLayer } from '../core/navigation/back-stack';
 import { GlobalSearchKind, GlobalSearchResult, searchWorkspace } from '../core/search/global-search';
 import { useStore } from '../core/store/store';
@@ -9,6 +9,7 @@ export interface GlobalSearchModalProps {
   open: boolean;
   onClose: () => void;
   onSelectResult: (item: GlobalSearchResult) => void;
+  onOpenConceptCard?: (term: string) => void;
 }
 
 const FILTER_TABS: Array<{ id: 'all' | GlobalSearchKind; label: string }> = [
@@ -39,6 +40,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   open,
   onClose,
   onSelectResult,
+  onOpenConceptCard,
 }) => {
   const { db } = useStore();
   const [query, setQuery] = useState('');
@@ -102,9 +104,16 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setActiveIndex((i) => Math.max(0, i - 1));
-              } else if (e.key === 'Enter' && !e.nativeEvent.isComposing && results[activeIndex]) {
-                e.preventDefault();
-                choose(results[activeIndex]);
+              } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                if (results[activeIndex]) {
+                  e.preventDefault();
+                  choose(results[activeIndex]);
+                } else if (query.trim() && onOpenConceptCard) {
+                  e.preventDefault();
+                  const term = query.trim();
+                  onClose();
+                  onOpenConceptCard(term);
+                }
               }
             }}
           />
@@ -139,9 +148,28 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         </div>
 
         <div className="wl-search-list" role="listbox" aria-label="搜索结果">
+          {query.trim() && onOpenConceptCard && (
+            <button
+              type="button"
+              className="wl-search-item wl-search-concept-trigger"
+              onClick={() => {
+                const term = query.trim();
+                onClose();
+                onOpenConceptCard(term);
+              }}
+            >
+              <span className="wl-search-item-icon">
+                <Zap size={15} color="var(--accent)" />
+              </span>
+              <span className="wl-search-item-body">
+                <span className="wl-search-item-title">15 秒速览「{query.trim()}」概念卡</span>
+                <span className="wl-search-item-sub">三句话白话 + 轻量结构图 + 2 个前置概念，随时可展开为系统探索路线</span>
+              </span>
+            </button>
+          )}
           {results.length === 0 ? (
             <div className="wl-search-empty">
-              {query.trim() ? `没有找到与「${query.trim()}」相关的学习内容。` : '暂无学习记录，输入关键词或开启一次对话吧。'}
+              {query.trim() ? `本地暂无与「${query.trim()}」匹配的历史记录，可直接点上方 15 秒速览该新词。` : '暂无学习记录，输入关键词或开启一次对话吧。'}
             </div>
           ) : (
             results.map((item, idx) => (

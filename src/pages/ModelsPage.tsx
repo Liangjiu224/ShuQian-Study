@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   ArrowUpRight,
   BookOpen,
   Brain,
   BrainCircuit,
+  Check,
+  Clock,
   Compass,
   FileDown,
   Layers,
@@ -15,6 +18,7 @@ import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SpeakButton } from '../components/SpeakButton';
 import { exportMentalModelToMarkdown, sanitizeFileName } from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
+import { advanceReviewSchedule, formatRelativeReview, isDueForReview } from '../core/pedagogy/mastery';
 import { inferStudyContextLang, isForeignLanguageStudy } from '../core/speech/tts';
 import { triggerFileDownload } from '../core/store/backup';
 import { useStore } from '../core/store/store';
@@ -22,26 +26,32 @@ import { MentalModelCard, TeachingBlock } from '../core/types';
 
 export interface ModelsPageProps {
   initialTab?: 'models' | 'memory';
+  initialFilter?: 'all' | 'due';
   onOpenQuestion?: (materialId: string, questionId: string) => void;
   onOpenExplore?: (topicId: string, lessonId?: string) => void;
 }
 
-type ModelCategoryFilter = 'all' | 'visual' | 'question' | 'explore';
+type ModelCategoryFilter = 'all' | 'due' | 'visual' | 'question' | 'explore';
 
 export const ModelsPage: React.FC<ModelsPageProps> = ({
   initialTab = 'models',
+  initialFilter,
   onOpenQuestion,
   onOpenExplore,
 }) => {
-  const { db, deleteMentalModel } = useStore();
+  const { db, updateMentalModel, deleteMentalModel } = useStore();
   const t = getDict(db.settings.appearance.language);
   const [section, setSection] = useState<'models' | 'memory'>(initialTab);
-  const [filter, setFilter] = useState<ModelCategoryFilter>('all');
+  const [filter, setFilter] = useState<ModelCategoryFilter>(initialFilter || 'all');
   const [query, setQuery] = useState('');
 
   useEffect(() => {
     if (initialTab) setSection(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (initialFilter) setFilter(initialFilter);
+  }, [initialFilter]);
 
   const sorted = useMemo(
     () => [...db.mentalModels].sort((a, b) => b.createdAt - a.createdAt),
@@ -49,26 +59,30 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   );
 
   const counts = useMemo(() => {
+    let due = 0;
     let visual = 0;
     let question = 0;
     let explore = 0;
     for (const m of sorted) {
+      if (isDueForReview(m.reviewSchedule)) due++;
       if (m.kind === 'question') question++;
       else if (m.kind === 'explore-stage' || m.kind === 'explore-lesson') explore++;
       else visual++;
     }
-    return { all: sorted.length, visual, question, explore };
+    return { all: sorted.length, due, visual, question, explore };
   }, [sorted]);
 
   const visibleModels = useMemo(() => {
     const byCat =
       filter === 'all'
         ? sorted
-        : filter === 'question'
-          ? sorted.filter((m) => m.kind === 'question')
-          : filter === 'explore'
-            ? sorted.filter((m) => m.kind === 'explore-stage' || m.kind === 'explore-lesson')
-            : sorted.filter((m) => m.kind === 'draw' || m.kind === 'steps' || m.kind === 'formula');
+        : filter === 'due'
+          ? sorted.filter((m) => isDueForReview(m.reviewSchedule))
+          : filter === 'question'
+            ? sorted.filter((m) => m.kind === 'question')
+            : filter === 'explore'
+              ? sorted.filter((m) => m.kind === 'explore-stage' || m.kind === 'explore-lesson')
+              : sorted.filter((m) => m.kind === 'draw' || m.kind === 'steps' || m.kind === 'formula');
     const q = query.trim().toLowerCase();
     if (!q) return byCat;
     return byCat.filter((m) =>
@@ -191,46 +205,41 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         {sorted.length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 18 }}>
             <div className="wl-subtabs" role="tablist" aria-label="收藏分类筛选">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === 'all'}
-                className={`wl-subtab ${filter === 'all' ? 'active' : ''}`}
-                onClick={() => setFilter('all')}
-              >
-                <Layers size={14} />
-                <span>全部收藏 ({counts.all})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === 'visual'}
-                className={`wl-subtab ${filter === 'visual' ? 'active' : ''}`}
-                onClick={() => setFilter('visual')}
-              >
-                <BrainCircuit size={14} />
-                <span>图解与公式 ({counts.visual})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === 'question'}
-                className={`wl-subtab ${filter === 'question' ? 'active' : ''}`}
-                onClick={() => setFilter('question')}
-              >
-                <BookOpen size={14} />
-                <span>书桌题目 ({counts.question})</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={filter === 'explore'}
-                className={`wl-subtab ${filter === 'explore' ? 'active' : ''}`}
-                onClick={() => setFilter('explore')}
-              >
-                <Compass size={14} />
-                <span>探索阶段 / 课程 ({counts.explore})</span>
-              </button>
+              {(
+                [
+                  { id: 'all' as const, label: `全部收藏 (${counts.all})`, icon: Layers },
+                  ...(counts.due > 0 || filter === 'due'
+                    ? [{ id: 'due' as const, label: `今日待温习 (${counts.due})`, icon: Clock }]
+                    : []),
+                  { id: 'visual' as const, label: `图解与公式 (${counts.visual})`, icon: BrainCircuit },
+                  { id: 'question' as const, label: `书桌题目 (${counts.question})`, icon: BookOpen },
+                  { id: 'explore' as const, label: `探索阶段 / 课程 (${counts.explore})`, icon: Compass },
+                ] as const
+              ).map((tabItem) => {
+                const TabIcon = tabItem.icon;
+                const active = filter === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`wl-subtab ${active ? 'active' : ''}`}
+                    onClick={() => setFilter(tabItem.id)}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="wl-models-subtab-bg"
+                        className="wl-subtab-pill-bg"
+                        transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.75 }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <TabIcon size={14} />
+                    <span>{tabItem.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <div style={{ position: 'relative', flex: '0 1 250px', minWidth: 180 }}>
@@ -258,7 +267,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
             这个分类下暂时还没有收藏。在书桌讲题页点击「收藏本题」、在自由探索侧栏点击阶段旁的「收藏阶段」，或点击图解卡片上的「收进思维模型」即可收录到这里。
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div className="wl-models-grid">
             {visibleModels.map((model) => {
               const block = toViewBlock(model);
               const jumpQ = canJumpQuestion(model);
@@ -280,12 +289,6 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                 <section
                   key={model.id}
                   className="wl-card wl-model-card"
-                  style={{
-                    padding: '20px 22px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 14,
-                  }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -500,6 +503,55 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                     </div>
                   )}
 
+                  {/* Spaced-Repetition Review Footer */}
+                  <div className="wl-model-review-bar">
+                    <span className="wl-model-review-status">
+                      <Clock size={13} color={isDueForReview(model.reviewSchedule) ? 'var(--accent)' : 'var(--ink-3)'} />
+                      <span>{formatRelativeReview(model.reviewSchedule)}</span>
+                      <span className="wl-mono-num" style={{ color: 'var(--ink-3)' }}>
+                        · 已温习 {model.reviewSchedule?.reviewCount || 0} 次
+                      </span>
+                    </span>
+                    <div className="wl-model-review-actions" role="group" aria-label="记忆曲线温习打卡">
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn-ghost wl-btn-xs"
+                        onClick={() =>
+                          updateMentalModel(model.id, (prev) => ({
+                            ...prev,
+                            reviewSchedule: advanceReviewSchedule(prev.reviewSchedule, 'hard'),
+                          }))
+                        }
+                      >
+                        又模糊了 · 1天
+                      </button>
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn-soft wl-btn-xs"
+                        onClick={() =>
+                          updateMentalModel(model.id, (prev) => ({
+                            ...prev,
+                            reviewSchedule: advanceReviewSchedule(prev.reviewSchedule, 'good'),
+                          }))
+                        }
+                      >
+                        想起来了
+                      </button>
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn-ok wl-btn-xs"
+                        onClick={() =>
+                          updateMentalModel(model.id, (prev) => ({
+                            ...prev,
+                            reviewSchedule: advanceReviewSchedule(prev.reviewSchedule, 'easy'),
+                          }))
+                        }
+                      >
+                        <Check size={12} />
+                        <span>秒懂记牢</span>
+                      </button>
+                    </div>
+                  </div>
                 </section>
               );
             })}

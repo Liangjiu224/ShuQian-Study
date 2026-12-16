@@ -1,10 +1,12 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AutoGrowField } from './AutoGrowField';
+import { QuestionCropModal } from './QuestionCropModal';
 import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Compass,
+  Crop,
   FileImage,
   FileText,
   Plus,
@@ -28,6 +30,14 @@ interface StagedFile {
   size: number;
   mime: string;
   arrayBuffer: ArrayBuffer;
+  originalBuffer?: ArrayBuffer;
+  originalMime?: string;
+  previewUrl?: string;
+  cropped?: boolean;
+}
+
+function isImageFile(name: string, mime: string): boolean {
+  return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
 }
 
 const NOTE_CHIPS = [
@@ -56,6 +66,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [tab, setTab] = useState<'file' | 'paste'>('file');
   const [dragOver, setDragOver] = useState(false);
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
+  const [croppingIdx, setCroppingIdx] = useState<number | null>(null);
+  const [croppingSrc, setCroppingSrc] = useState<string | null>(null);
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteText, setPasteText] = useState('');
   const [userNote, setUserNote] = useState('');
@@ -64,10 +76,30 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const readVersion = useRef(0);
   const [fileError, setFileError] = useState('');
 
+  const revokeUrls = (list: StagedFile[]) => {
+    for (const f of list) {
+      if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (croppingSrc) URL.revokeObjectURL(croppingSrc);
+    };
+  }, [croppingSrc]);
+
   const resetAndClose = () => {
     readVersion.current++;
     setFileError('');
-    setStagedFiles([]);
+    setCroppingIdx(null);
+    if (croppingSrc) {
+      URL.revokeObjectURL(croppingSrc);
+      setCroppingSrc(null);
+    }
+    setStagedFiles((prev) => {
+      revokeUrls(prev);
+      return [];
+    });
     setPasteTitle('');
     setPasteText('');
     setUserNote('');
@@ -91,12 +123,22 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setFileError('');
     try {
       const loaded = await Promise.all(
-        picked.map(async (file) => ({
-          name: file.name,
-          size: file.size,
-          mime: file.type || '',
-          arrayBuffer: await file.arrayBuffer(),
-        }))
+        picked.map(async (file) => {
+          const buf = await file.arrayBuffer();
+          const mime = file.type || '';
+          const previewUrl = isImageFile(file.name, mime)
+            ? URL.createObjectURL(new Blob([buf], { type: mime || 'image/jpeg' }))
+            : undefined;
+          return {
+            name: file.name,
+            size: file.size,
+            mime,
+            arrayBuffer: buf,
+            originalBuffer: previewUrl ? buf : undefined,
+            originalMime: previewUrl ? mime || 'image/jpeg' : undefined,
+            previewUrl,
+          };
+        })
       );
       if (version !== readVersion.current) return;
       setStagedFiles((prev) => {
@@ -128,7 +170,21 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   const removeStagedFile = (idx: number) => {
-    setStagedFiles((prev) => prev.filter((_, i) => i !== idx));
+    setStagedFiles((prev) => {
+      const target = prev[idx];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const openCropForFile = (idx: number) => {
+    const f = stagedFiles[idx];
+    if (!f || !isImageFile(f.name, f.mime)) return;
+    if (croppingSrc) URL.revokeObjectURL(croppingSrc);
+    const srcBuf = f.originalBuffer || f.arrayBuffer;
+    const srcMime = f.originalMime || f.mime || 'image/jpeg';
+    setCroppingSrc(URL.createObjectURL(new Blob([srcBuf], { type: srcMime })));
+    setCroppingIdx(idx);
   };
 
   const canSubmit = tab === 'file' ? stagedFiles.length > 0 : Boolean(pasteText.trim());
@@ -282,7 +338,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                       </button>
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 168, overflowY: 'auto' }}>
-                      {stagedFiles.map((f, idx) => (
+                      {stagedFiles.map((f, idx) => {
+                        const imgFile = isImageFile(f.name, f.mime);
+                        return (
                         <div
                           key={`${f.name}_${f.size}_${idx}`}
                           style={{
@@ -297,15 +355,39 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                            <span className="wl-tag" style={{ fontSize: 11, flexShrink: 0 }}>{idx + 1}</span>
+                            {f.previewUrl ? (
+                              <img
+                                src={f.previewUrl}
+                                alt={f.name}
+                                style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover', flexShrink: 0, border: '1px solid var(--rule-soft)' }}
+                              />
+                            ) : (
+                              <span className="wl-tag" style={{ fontSize: 11, flexShrink: 0 }}>{idx + 1}</span>
+                            )}
                             <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {f.name}
                             </span>
+                            {f.cropped && (
+                              <span className="wl-tag ok" style={{ fontSize: 10.5, padding: '1px 6px', flexShrink: 0 }}>
+                                已框选单题
+                              </span>
+                            )}
                             <span style={{ fontSize: 11.5, color: 'var(--ink-3)', flexShrink: 0 }}>
                               {formatBytes(f.size)}
                             </span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            {imgFile && (
+                              <button
+                                type="button"
+                                className="wl-btn wl-btn-soft wl-btn-xs"
+                                onClick={() => openCropForFile(idx)}
+                                title="手动框选整页试卷中的局部单题"
+                              >
+                                <Crop size={12} />
+                                <span>{f.cropped ? '重选区域' : '框选单题'}</span>
+                              </button>
+                            )}
                             {stagedFiles.length > 1 && (
                               <>
                                 <button
@@ -338,7 +420,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                             </button>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ) : (
@@ -391,6 +474,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                         ? '多模态视觉大模型优先 + 本地离线 OCR 兜底'
                         : '本地免费离线 OCR（未配置视觉 API 时自动接管）'}
                   </strong>
+                  <div style={{ marginTop: 3, fontSize: 11.8, color: 'var(--ink-3)' }}>
+                    拍整页试卷时，可对图片点「框选单题」只裁出要问的那一题，更省额度且准确率更高。
+                  </div>
                 </div>
               </div>
             </>
@@ -468,6 +554,43 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           </div>
         </div>
       </div>
+
+      <QuestionCropModal
+        open={croppingIdx !== null && Boolean(croppingSrc)}
+        imageSrc={croppingSrc}
+        fileName={croppingIdx !== null ? stagedFiles[croppingIdx]?.name || '试卷照片' : ''}
+        onCancel={() => {
+          setCroppingIdx(null);
+          if (croppingSrc) {
+            URL.revokeObjectURL(croppingSrc);
+            setCroppingSrc(null);
+          }
+        }}
+        onConfirm={({ arrayBuffer, mime, size }) => {
+          if (croppingIdx !== null) {
+            setStagedFiles((prev) =>
+              prev.map((item, i) => {
+                if (i !== croppingIdx) return item;
+                if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+                const nextPreview = URL.createObjectURL(new Blob([arrayBuffer], { type: mime }));
+                return {
+                  ...item,
+                  arrayBuffer,
+                  mime,
+                  size,
+                  previewUrl: nextPreview,
+                  cropped: true,
+                };
+              })
+            );
+          }
+          setCroppingIdx(null);
+          if (croppingSrc) {
+            URL.revokeObjectURL(croppingSrc);
+            setCroppingSrc(null);
+          }
+        }}
+      />
     </div>
   );
 };

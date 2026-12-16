@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion, MotionConfig } from 'motion/react';
 import { BackgroundPattern } from './components/BackgroundPattern';
+import { ConceptCardModal } from './components/ConceptCardModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { MobileBottomNav, NavTab, RouteDirection, TitleBar } from './components/TitleBar';
 import { UploadModal } from './components/UploadModal';
@@ -11,6 +13,7 @@ import { isMobileNative } from './core/platform';
 import { speechController } from './core/speech/tts';
 import { StoreProvider, useStore } from './core/store/store';
 import { isAppearanceDark, normalizeAppearance, resolveAppearanceVars } from './core/theme/themes';
+import { checkGithubReleaseUpdate } from './core/update-check';
 import { StudyMaterial } from './core/types';
 import { ChatPage } from './pages/ChatPage';
 import { ExplorePage } from './pages/ExplorePage';
@@ -22,9 +25,9 @@ import { StudyRoomPage } from './pages/StudyRoomPage';
 
 type RouteState =
   | { view: 'home' }
-  | { view: 'explore'; topicId?: string | null; initialMode?: 'roadmap' | 'concept' | 'example'; initialLessonId?: string }
+  | { view: 'explore'; topicId?: string | null; initialMode?: 'roadmap' | 'concept' | 'example'; initialLessonId?: string; initialGoal?: string }
   | { view: 'chat'; chatId?: string | null }
-  | { view: 'models'; tab?: 'models' | 'memory' }
+  | { view: 'models'; tab?: 'models' | 'memory'; filter?: 'all' | 'due' }
   | { view: 'settings'; tab?: 'appearance' | 'api' }
   | { view: 'material'; materialId: string }
   | { view: 'study'; materialId: string; questionId: string };
@@ -50,6 +53,8 @@ const WarmLampInner: React.FC = () => {
   });
   const [uploadOpen, setUploadOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [conceptModalOpen, setConceptModalOpen] = useState(false);
+  const [conceptModalTerm, setConceptModalTerm] = useState('');
   const [exploreInRoom, setExploreInRoom] = useState(false);
   const [closeExploreSignal, setCloseExploreSignal] = useState(0);
   const [exitToast, setExitToast] = useState(false);
@@ -69,6 +74,14 @@ const WarmLampInner: React.FC = () => {
     }
   }, [route.view]);
 
+  // Silent background GitHub Releases update check (cached 12h, zero startup popups; displayed gently in Settings only)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void checkGithubReleaseUpdate({ force: false });
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // Global document link guard: prevent any broken/prose-autolinked <a href> from navigating away
   useEffect(() => {
     const onDocumentClick = (e: globalThis.MouseEvent) => {
@@ -83,7 +96,48 @@ const WarmLampInner: React.FC = () => {
       }
     };
     document.addEventListener('click', onDocumentClick, true);
-    return () => document.removeEventListener('click', onDocumentClick, true);
+    return () => {
+      document.removeEventListener('click', onDocumentClick, true);
+    };
+  }, []);
+
+  // Desktop-only subtle cursor-tracking warm spotlight on interactive cards (zero overhead on mobile touch)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia?.('(hover: hover)').matches) return;
+    let activeCard: HTMLElement | null = null;
+    let rafId: number | null = null;
+    let pendingX = 0;
+    let pendingY = 0;
+
+    const flush = () => {
+      rafId = null;
+      if (!activeCard) return;
+      const rect = activeCard.getBoundingClientRect();
+      activeCard.style.setProperty('--mx', `${Math.round(pendingX - rect.left)}px`);
+      activeCard.style.setProperty('--my', `${Math.round(pendingY - rect.top)}px`);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      const target = e.target as HTMLElement | null;
+      const card = target?.closest?.(
+        '.wl-material-card, .wl-material-q-card, .wl-model-card, .wl-chat-starter-card, .wl-card-interactive'
+      ) as HTMLElement | null;
+      if (!card) {
+        activeCard = null;
+        return;
+      }
+      activeCard = card;
+      pendingX = e.clientX;
+      pendingY = e.clientY;
+      if (rafId === null) rafId = requestAnimationFrame(flush);
+    };
+
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    return () => {
+      document.removeEventListener('pointermove', onPointerMove);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
 
   // Sync native mobile status bar theme & Android hardware back navigation
@@ -302,7 +356,13 @@ const WarmLampInner: React.FC = () => {
           initialTopicId={route.topicId}
           initialMode={route.initialMode}
           initialLessonId={route.initialLessonId}
+          initialGoal={route.initialGoal}
           onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
+          onOpenModels={() => setRoute({ view: 'models', tab: 'models' })}
+          onOpenConceptCard={(term) => {
+            setConceptModalTerm(term || '');
+            setConceptModalOpen(true);
+          }}
           onActiveTopicChange={setExploreInRoom}
           closeTopicSignal={closeExploreSignal}
         />
@@ -312,6 +372,7 @@ const WarmLampInner: React.FC = () => {
       return (
         <ModelsPage
           initialTab={route.tab}
+          initialFilter={route.filter}
           onOpenQuestion={(materialId, questionId) =>
             setRoute({ view: 'study', materialId, questionId })
           }
@@ -366,7 +427,7 @@ const WarmLampInner: React.FC = () => {
           setRoute({ view: 'study', materialId, questionId })
         }
         onOpenExplore={(topicId) => setRoute({ view: 'explore', topicId: topicId ?? null })}
-        onOpenModels={(tab) => setRoute({ view: 'models', tab })}
+        onOpenModels={(tab, filter) => setRoute({ view: 'models', tab, filter })}
         onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
       />
     );
@@ -376,9 +437,20 @@ const WarmLampInner: React.FC = () => {
     route.view === 'study' ||
     (route.view === 'explore' && exploreInRoom);
 
+  const effAppearance = normalizeAppearance(db.settings.appearance);
+  const ambientOn = effAppearance.ambientMotion !== false;
+  const isDepthRoute = route.view === 'material' || route.view === 'study';
+  const viewInitial = !ambientOn
+    ? { opacity: 1 }
+    : transitionInfo.dir === 'forward'
+      ? { opacity: 0, x: isDepthRoute ? 18 : 10, scale: isDepthRoute ? 0.992 : 1 }
+      : transitionInfo.dir === 'backward'
+        ? { opacity: 0, x: isDepthRoute ? -18 : -10, scale: isDepthRoute ? 1.006 : 1 }
+        : { opacity: 0 };
+
   return (
     <div className="wl-app" data-mobile-immersive={mobileImmersive ? '1' : '0'}>
-      <BackgroundPattern appearance={db.settings.appearance} />
+      <BackgroundPattern appearance={db.settings.appearance} readingMode={mobileImmersive} />
       <TitleBar
         activeTab={activeNavTab}
         onNavigate={handleNavigateTab}
@@ -395,9 +467,21 @@ const WarmLampInner: React.FC = () => {
             aria-hidden="true"
           />
         )}
-        <div key={routeKey} className="wl-view-enter" data-dir={transitionInfo.dir}>
+        <motion.div
+          key={routeKey}
+          className="wl-view-enter"
+          data-dir={transitionInfo.dir}
+          initial={transitionInfo.nonce === 0 ? false : viewInitial}
+          animate={{ opacity: 1, x: 0, scale: 1 }}
+          transition={
+            ambientOn
+              ? { duration: isDepthRoute ? 0.28 : 0.22, ease: [0.22, 1, 0.36, 1] }
+              : { duration: 0 }
+          }
+          style={{ willChange: 'auto' }}
+        >
           {loaded ? renderViewport() : null}
-        </div>
+        </motion.div>
       </div>
       <MobileBottomNav activeTab={activeNavTab} onNavigate={handleNavigateTab} />
       <UploadModal
@@ -409,6 +493,10 @@ const WarmLampInner: React.FC = () => {
       <GlobalSearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
+        onOpenConceptCard={(term) => {
+          setConceptModalTerm(term);
+          setConceptModalOpen(true);
+        }}
         onSelectResult={(item) => {
           if (item.kind === 'chat') {
             setRoute({ view: 'chat', chatId: item.chatId || null });
@@ -435,6 +523,15 @@ const WarmLampInner: React.FC = () => {
           }
         }}
       />
+      <ConceptCardModal
+        open={conceptModalOpen}
+        initialTerm={conceptModalTerm}
+        onClose={() => setConceptModalOpen(false)}
+        onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
+        onExpandToExplore={(term, mode) =>
+          setRoute({ view: 'explore', topicId: null, initialMode: mode, initialGoal: term })
+        }
+      />
       {exitToast && (
         <div className="wl-back-exit-toast" role="status" aria-live="polite">
           再滑一次退回桌面
@@ -445,9 +542,11 @@ const WarmLampInner: React.FC = () => {
 };
 
 export const App: React.FC = () => (
-  <StoreProvider>
-    <WarmLampInner />
-  </StoreProvider>
+  <MotionConfig reducedMotion="user">
+    <StoreProvider>
+      <WarmLampInner />
+    </StoreProvider>
+  </MotionConfig>
 );
 
 export default App;

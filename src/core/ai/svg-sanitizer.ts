@@ -286,7 +286,7 @@ export function isStepVisible(spec: string | null, currentStep: number): boolean
     if (part.includes('-')) {
       const [startStr, endStr] = part.split('-');
       const start = Number(startStr);
-      const end = Number(endStr);
+      const end = endStr && endStr.trim() ? Number(endStr) : Infinity;
       if (!Number.isNaN(start) && !Number.isNaN(end)) {
         if (currentStep >= start && currentStep <= end) return true;
       }

@@ -10,6 +10,7 @@ import {
   FileDown,
   FileImage,
   FileText,
+  Globe,
   Loader2,
   MessageCircle,
   MoreHorizontal,
@@ -23,15 +24,18 @@ import {
   Trash2,
   X,
 } from '../components/ShuQianIcons';
+import { ApiQuickStartCard } from '../components/ApiQuickStartCard';
 import { AutoGrowComposer } from '../components/AutoGrowComposer';
+import { MemoryRecallPill } from '../components/MemoryRecallPill';
 import { MathMarkdown } from '../components/RichBlock';
 import { TurnActionBar } from '../components/TurnActionBar';
 import { streamChatCompletion } from '../core/ai/client';
 import { exportChatToMarkdown, sanitizeFileName } from '../core/export/markdown-export';
 import { extractMaterialContent } from '../core/ingest/extractor';
 import { createId } from '../core/ingest/queue';
+import { fetchWebArticle } from '../core/ingest/url-reader';
 import { useBackLayer } from '../core/navigation/back-stack';
-import { buildMemoryContextForPrompt } from '../core/pedagogy/memory';
+import { buildMemoryContextWithRecall } from '../core/pedagogy/memory';
 import { buildQuickChatPrompt, splitQuickChatFollowUps } from '../core/pedagogy/prompts';
 import { sortTasksByPinnedAndRecent } from '../core/pedagogy/scroll-policy';
 import { triggerFileDownload } from '../core/store/backup';
@@ -142,6 +146,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const [draft, setDraft] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<QuickChatAttachment[]>([]);
   const [attachingStatus, setAttachingStatus] = useState('');
+  const [urlBarOpen, setUrlBarOpen] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
   const [dismissedFollowUpMsgId, setDismissedFollowUpMsgId] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -248,10 +255,19 @@ export const ChatPage: React.FC<ChatPageProps> = ({
 
     const latestUserText =
       [...historyMessages].reverse().find((m) => m.role === 'user')?.content || '';
-    const memoryContext =
+    const { context: memoryContext, recall: memoryRecall } =
       useMemoryFlag && db.settings.memory?.enabled !== false
-        ? buildMemoryContextForPrompt(db.learnerMemories, latestUserText)
-        : '';
+        ? buildMemoryContextWithRecall(db.learnerMemories, latestUserText)
+        : { context: '', recall: undefined };
+
+    if (memoryRecall) {
+      updateChat(chatId, (curr) => ({
+        ...curr,
+        messages: curr.messages.map((m) =>
+          m.id === assistantMsgId ? { ...m, memoryRecall } : m
+        ),
+      }));
+    }
 
     const promptMessages = buildQuickChatPrompt({
       messages: historyMessages,
@@ -435,6 +451,35 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       updatedAt: Date.now(),
       messages: curr.messages.slice(0, msgIdx),
     }));
+  };
+
+  const handleAttachUrl = async () => {
+    const raw = urlInput.trim();
+    if (!raw || fetchingUrl || pendingAttachments.length >= 6) return;
+    setErrorMsg('');
+    setFetchingUrl(true);
+    setAttachingStatus('正在抓取网页文章正文…');
+    try {
+      const article = await fetchWebArticle(raw);
+      const kbLabel = article.charCount >= 1000 ? `${(article.charCount / 1000).toFixed(1)}k 字` : `${article.charCount} 字`;
+      setPendingAttachments((prev) => [
+        ...prev.slice(0, 5),
+        {
+          id: createId('att'),
+          name: article.title,
+          kind: 'text',
+          metaLabel: `WEB · ${kbLabel}`,
+          extractedText: `【网页来源：${article.url}】\n\n${article.text}`,
+        },
+      ]);
+      setUrlInput('');
+      setUrlBarOpen(false);
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || '抓取网页失败，请确认链接可访问或直接粘贴文本。');
+    } finally {
+      setFetchingUrl(false);
+      setAttachingStatus('');
+    }
   };
 
   const handleAttachFiles = async (files: FileList | File[] | null) => {
@@ -900,12 +945,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             >
               <div className="wl-teach-inner">
                 {!ready && (
-                  <div className="wl-card" style={{ padding: '14px 18px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                    <span>先在设置里填好 DeepSeek 或免费 AI 密钥，就能随时打开对话随口问了。</span>
-                    <button type="button" className="wl-btn wl-btn-soft wl-btn-sm" onClick={onOpenSettings}>
-                      前往配置 API
-                    </button>
-                  </div>
+                  <ApiQuickStartCard variant="compact" onOpenSettings={onOpenSettings} />
                 )}
 
                 {(!activeChat || activeChat.messages.length === 0) ? (
@@ -974,6 +1014,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
 
                     return (
                       <article key={msg.id} className="wl-turn-ai wl-chat-ai-turn">
+                        {msg.memoryRecall && <MemoryRecallPill recall={msg.memoryRecall} />}
                         {msg.streaming && !msg.content ? (
                           <span className="wl-pulse" role="status">
                             正在思索回答…
@@ -1115,6 +1156,43 @@ export const ChatPage: React.FC<ChatPageProps> = ({
               }}
             />
 
+            {urlBarOpen && (
+              <form
+                className="wl-chat-url-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleAttachUrl();
+                }}
+              >
+                <Globe size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
+                <input
+                  type="url"
+                  className="wl-chat-url-input"
+                  placeholder="粘贴文章或博客链接（https://...）一键抓取正文共读"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="wl-btn wl-btn-primary wl-btn-xs"
+                  disabled={fetchingUrl || !urlInput.trim()}
+                >
+                  {fetchingUrl ? <Loader2 size={12} className="wl-pulse" /> : null}
+                  <span>{fetchingUrl ? '抓取中…' : '抓取'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wl-win-btn"
+                  style={{ width: 26, height: 26 }}
+                  aria-label="收起网页链接栏"
+                  onClick={() => setUrlBarOpen(false)}
+                >
+                  <X size={13} />
+                </button>
+              </form>
+            )}
+
             <div className="wl-chat-composer-row">
               <AutoGrowComposer
                 enableExpandModal
@@ -1188,8 +1266,19 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                       <Paperclip size={16} />
                       <span>上传文档 / 图片</span>
                     </button>
+                    <button
+                      type="button"
+                      className={`wl-composer-attach-btn wl-composer-url-btn ${urlBarOpen ? 'is-active' : ''}`}
+                      disabled={streaming || Boolean(attachingStatus) || pendingAttachments.length >= 6}
+                      title="粘贴网页或博客链接，一键抓取正文送入对话共读"
+                      aria-label="抓取网页文章链接"
+                      onClick={() => setUrlBarOpen((v) => !v)}
+                    >
+                      <Globe size={15} />
+                      <span>抓网页</span>
+                    </button>
                     <span className="wl-composer-format-hint wl-hide-mobile">
-                      PDF · DOCX · TXT · CODE · IMG
+                      PDF · DOCX · CODE · IMG · URL
                     </span>
                   </div>
                 }

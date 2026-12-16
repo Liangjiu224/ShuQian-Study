@@ -17,6 +17,7 @@ import {
   FileImage,
   FileText,
   GitBranch,
+  Globe,
   Loader2,
   MoreHorizontal,
   Network,
@@ -27,9 +28,11 @@ import {
   UploadCloud,
   Volume2,
   X,
+  Zap,
 } from '../components/ShuQianIcons';
 import { AutoGrowComposer } from '../components/AutoGrowComposer';
 import { AutoGrowField } from '../components/AutoGrowField';
+import { KnowledgeMapModal } from '../components/KnowledgeMapModal';
 import { LearningPlanGraph } from '../components/LearningPlanGraph';
 import { QuickHintsBar } from '../components/QuickHintsBar';
 import { MathInline, RichBlock, type RichBlockProps } from '../components/RichBlock';
@@ -51,6 +54,7 @@ import { getDict } from '../core/i18n/translations';
 import { triggerFileDownload } from '../core/store/backup';
 import { extractMaterialContent } from '../core/ingest/extractor';
 import { createId } from '../core/ingest/queue';
+import { fetchWebArticle } from '../core/ingest/url-reader';
 import { useBackLayer } from '../core/navigation/back-stack';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
 import {
@@ -91,7 +95,10 @@ export interface ExplorePageProps {
   initialTopicId?: string | null;
   initialMode?: ExplorationMode;
   initialLessonId?: string;
+  initialGoal?: string;
   onOpenSettings: () => void;
+  onOpenModels?: () => void;
+  onOpenConceptCard?: (term?: string) => void;
   onActiveTopicChange?: (active: boolean) => void;
   closeTopicSignal?: number;
 }
@@ -262,23 +269,32 @@ function KeyHint({ onOpenSettings, local = false }: Pick<ExplorePageProps, 'onOp
 
 function Lobby({
   initialMode,
+  initialGoal,
   onOpen,
   onOpenSettings,
+  onOpenModels,
+  onOpenConceptCard,
 }: {
   initialMode?: ExplorationMode;
+  initialGoal?: string;
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
+  onOpenModels?: () => void;
+  onOpenConceptCard?: (term?: string) => void;
 }) {
   const { db, loaded, addExploration, deleteExploration, togglePinExploration, updateSettings } = useStore();
   const effAppearance = normalizeAppearance(db.settings.appearance);
   const isClean4A = effAppearance.uiLayoutStyle === 'clean4a';
   const hideInspirations = Boolean(effAppearance.hideExploreInspirations);
   const t = getDict(effAppearance.language);
-  const [goal, setGoal] = useState('');
+  const [goal, setGoal] = useState(initialGoal || '');
   const [goalNote, setGoalNote] = useState('');
   const [showGoalNoteInput, setShowGoalNoteInput] = useState(false);
   const [mode, setMode] = useState<ExplorationMode>(initialMode || 'roadmap');
-  const [exampleTab, setExampleTab] = useState<'paste' | 'file'>('paste');
+  const [exampleTab, setExampleTab] = useState<'paste' | 'file' | 'url'>('paste');
+  const [exampleUrl, setExampleUrl] = useState('');
+  const [fetchingUrl, setFetchingUrl] = useState(false);
+  const [fetchedUrlHint, setFetchedUrlHint] = useState('');
   const [exampleTitle, setExampleTitle] = useState('');
   const [exampleText, setExampleText] = useState('');
   const [exampleNote, setExampleNote] = useState('');
@@ -288,10 +304,15 @@ function Lobby({
   const [exampleError, setExampleError] = useState('');
   const exampleFileRef = useRef<HTMLInputElement | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [kmapOpen, setKmapOpen] = useState(false);
 
   useEffect(() => {
     if (initialMode) setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (initialGoal) setGoal(initialGoal);
+  }, [initialGoal]);
 
   const ready = canAsk(db.settings.mainProvider);
   const canStartStandard = loaded && ready && Boolean(goal.trim());
@@ -299,7 +320,26 @@ function Lobby({
     loaded &&
     ready &&
     !extractingLabel &&
-    (exampleTab === 'paste' ? Boolean(exampleText.trim()) : exampleFiles.length > 0);
+    !fetchingUrl &&
+    (exampleTab === 'file' ? exampleFiles.length > 0 : Boolean(exampleText.trim()));
+
+  const handleFetchExampleUrl = async () => {
+    const raw = exampleUrl.trim();
+    if (!raw || fetchingUrl) return;
+    setExampleError('');
+    setFetchedUrlHint('');
+    setFetchingUrl(true);
+    try {
+      const article = await fetchWebArticle(raw);
+      if (!exampleTitle.trim()) setExampleTitle(article.title);
+      setExampleText(`【来源网页】${article.title}\n${article.url}\n\n${article.text}`);
+      setFetchedUrlHint(`已抓取「${article.title}」（${(article.charCount / 1000).toFixed(1)}k 字），可直接生成实例路线共读。`);
+    } catch (err) {
+      setExampleError((err as Error)?.message || '抓取网页失败，请检查链接或直接复制正文粘贴。');
+    } finally {
+      setFetchingUrl(false);
+    }
+  };
 
   function start(planningPhase: ExplorationTopic['planningPhase']) {
     if (!canStartStandard) return;
@@ -466,6 +506,14 @@ function Lobby({
             <FileImage size={14} />
             <span>上传实例文件 / 截图</span>
           </button>
+          <button
+            type="button"
+            className={`wl-nav-pill ${exampleTab === 'url' ? 'active' : ''}`}
+            onClick={() => setExampleTab('url')}
+          >
+            <Globe size={14} />
+            <span>网页链接共读</span>
+          </button>
         </div>
         <span style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
           适合拿一段 Java / Python 代码、外语文章或专业案例倒推学习底层知识
@@ -479,7 +527,51 @@ function Lobby({
         placeholder="给这次实例探索起个标题（选填，例如：看懂并学会写这段 Java 零钱兑换代码）"
       />
 
-      {exampleTab === 'paste' ? (
+      {exampleTab === 'url' ? (
+        <div style={{ ...stack, gap: 10 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <input
+              className="wl-input"
+              style={{ flex: '1 1 260px' }}
+              value={exampleUrl}
+              onChange={(e) => setExampleUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleFetchExampleUrl();
+                }
+              }}
+              placeholder="粘贴技术博客、科普文章或文档链接（如 https://...）"
+            />
+            <button
+              type="button"
+              className="wl-btn wl-btn-soft wl-btn-sm"
+              disabled={fetchingUrl || !exampleUrl.trim()}
+              onClick={() => void handleFetchExampleUrl()}
+            >
+              {fetchingUrl ? <Loader2 size={14} className="wl-pulse" /> : <Globe size={14} />}
+              <span>{fetchingUrl ? '正在抓取正文…' : '抓取正文共读'}</span>
+            </button>
+          </div>
+          {fetchedUrlHint && (
+            <div style={{ fontSize: '0.84rem', color: 'var(--ok)', fontWeight: 600 }}>
+              {fetchedUrlHint}
+            </div>
+          )}
+          {exampleText && (
+            <AutoGrowField
+              id="wl-explore-url-preview"
+              minRows={4}
+              maxDesktopPx={220}
+              maxMobilePx={160}
+              modalTitle="编辑已抓取的网页正文"
+              value={exampleText}
+              onChange={setExampleText}
+              placeholder="抓取后的网页正文将显示在这里，可按需删减无关段落…"
+            />
+          )}
+        </div>
+      ) : exampleTab === 'paste' ? (
         <AutoGrowField
           id="wl-explore-example-text"
           isCode
@@ -681,6 +773,17 @@ function Lobby({
                   {item.label}
                 </button>
               ))}
+              {onOpenConceptCard && (
+                <button
+                  type="button"
+                  className="wl-mode-pill-4a wl-mode-pill-flash"
+                  title="输入陌生新词，15 秒生成三句白话 + 结构图 + 前置概念卡"
+                  onClick={() => onOpenConceptCard(goal.trim())}
+                >
+                  <Zap size={13} />
+                  <span>15 秒新词卡</span>
+                </button>
+              )}
             </div>
 
             {mode === 'example' ? (
@@ -756,6 +859,20 @@ function Lobby({
           <section>
             <div className="wl-section-head" style={{ margin: '20px 0 12px' }}>
               <h2>我的探索足迹</h2>
+              {(db.explorations.length > 0 || db.mentalModels.length > 0) && (
+                <button
+                  type="button"
+                  className="wl-btn wl-btn-ghost wl-btn-sm"
+                  onClick={() => setKmapOpen(true)}
+                  title="把探索主题与思维模型按领域织成一张可点击的知识地图"
+                >
+                  <Network size={14} />
+                  <span>全局知识地图</span>
+                  <span className="wl-mono-num" style={{ fontSize: '0.78rem', opacity: 0.8 }}>
+                    {db.explorations.length + db.mentalModels.length}
+                  </span>
+                </button>
+              )}
             </div>
             {!db.explorations.length && (
               <p style={muted}>开启一个主题或实例后，可以在这里接着上次读到的地方继续。</p>
@@ -851,6 +968,12 @@ function Lobby({
               })}
             </div>
           </section>
+      <KnowledgeMapModal
+        open={kmapOpen}
+        onClose={() => setKmapOpen(false)}
+        onOpenExploreTopic={(topicId) => onOpen(topicId)}
+        onOpenModels={onOpenModels}
+      />
         </div>
       </main>
     );
@@ -862,7 +985,31 @@ function Lobby({
       <p>{t.exploreHeroDesc}</p>
     </div></header>
     <section className="wl-card" style={{ ...stack, gap: 16, padding: 'clamp(16px, 3vw, 30px)', minWidth: 0, overflowX: 'hidden' }}>
-      <h2 style={{ margin: 0, fontSize: '1.15rem' }}>选择探索方式</h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        <h2 style={{ margin: 0, fontSize: '1.15rem' }}>选择探索方式</h2>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {onOpenConceptCard && (
+            <button
+              type="button"
+              className="wl-btn wl-btn-soft wl-btn-sm"
+              onClick={() => onOpenConceptCard(goal.trim())}
+            >
+              <Zap size={14} />
+              <span>15 秒新词概念卡</span>
+            </button>
+          )}
+          {(db.explorations.length > 0 || db.mentalModels.length > 0) && (
+            <button
+              type="button"
+              className="wl-btn wl-btn-ghost wl-btn-sm"
+              onClick={() => setKmapOpen(true)}
+            >
+              <Network size={14} />
+              <span>全局知识地图</span>
+            </button>
+          )}
+        </div>
+      </div>
 
       <div className="wl-level-grid" role="group" aria-label="探索方式"
         style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))' }}>
@@ -2632,7 +2779,10 @@ export const ExplorePage: React.FC<ExplorePageProps> = ({
   initialTopicId,
   initialMode,
   initialLessonId,
+  initialGoal,
   onOpenSettings,
+  onOpenModels,
+  onOpenConceptCard,
   onActiveTopicChange,
   closeTopicSignal,
 }) => {
@@ -2684,7 +2834,18 @@ export const ExplorePage: React.FC<ExplorePageProps> = ({
     }
   }, [initialTopicId, initialLessonId, db.explorations, updateExploration]);
 
-  if (!topic) return <Lobby initialMode={initialMode} onOpen={setOpenId} onOpenSettings={onOpenSettings} />;
+  if (!topic) {
+    return (
+      <Lobby
+        initialMode={initialMode}
+        initialGoal={initialGoal}
+        onOpen={setOpenId}
+        onOpenSettings={onOpenSettings}
+        onOpenModels={onOpenModels}
+        onOpenConceptCard={onOpenConceptCard}
+      />
+    );
+  }
   const activeRoadmap = (topic.mode === 'roadmap' || topic.mode === 'example') && topic.planningPhase === 'active';
   const stage = activeRoadmap ? topic.stages.find(s => s.lessons.some(l => l.id === topic.activeLessonId))
     ?? topic.stages.find(s => s.lessons.length) : undefined;

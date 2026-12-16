@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,6 +23,7 @@ import { MathInline, MathMarkdown } from '../components/RichBlock';
 import { SmoothCollapse } from '../components/SmoothCollapse';
 import { createId } from '../core/ingest/queue';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
+import { computeMaterialProgress, isQuestionCompleted, pickContinueQuestion } from '../core/pedagogy/progress';
 import { useStore } from '../core/store/store';
 import { QuestionItem, StudyMaterial } from '../core/types';
 
@@ -96,12 +98,9 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
     material.status === 'extracting' ||
     material.status === 'queued';
 
-  const masteredCount = material.questions.filter(
-    (q) => q.masteryStatus === 'mastered' || q.masteryStatus === 'verified'
-  ).length;
+  const masteredCount = computeMaterialProgress(material).completed;
 
-  const firstUnfinished =
-    material.questions.find((q) => q.masteryStatus !== 'mastered') || material.questions[0];
+  const firstUnfinished = pickContinueQuestion(material);
 
   return (
     <div className="wl-scroll-page">
@@ -267,6 +266,14 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
             className={`wl-subtab ${activeTab === 'overview' ? 'active' : ''}`}
             onClick={() => setActiveTab('overview')}
           >
+            {activeTab === 'overview' && (
+              <motion.span
+                layoutId="wl-material-subtab-bg"
+                className="wl-subtab-pill-bg"
+                transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.75 }}
+                aria-hidden="true"
+              />
+            )}
             <FileText size={15} />
             <span>整卷体检</span>
           </button>
@@ -276,6 +283,14 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
             className={`wl-subtab ${activeTab === 'questions' ? 'active' : ''}`}
             onClick={() => setActiveTab('questions')}
           >
+            {activeTab === 'questions' && (
+              <motion.span
+                layoutId="wl-material-subtab-bg"
+                className="wl-subtab-pill-bg"
+                transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.75 }}
+                aria-hidden="true"
+              />
+            )}
             <BookOpenCheck size={15} />
             <span>按题练习 ({material.questions.length})</span>
           </button>
@@ -499,15 +514,24 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
                 return (
                   <div
                     key={q.id}
-                    className="wl-card wl-material-q-card"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`进入 ${q.indexLabel} 伴学室`}
+                    className="wl-card wl-card-interactive wl-material-q-card"
                     onClick={() => onOpenQuestion(q.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenQuestion(q.id);
+                      }
+                    }}
                   >
                     <div className="wl-material-q-meta">
                       <strong style={{ fontSize: '1.05rem' }}>{q.indexLabel}</strong>
                       <span className="wl-tag accent">{q.subjectTag}</span>
                       <span className="wl-tag">{q.difficulty}</span>
                       <span className={`wl-tag ${meta.cls}`}>
-                        {q.masteryStatus === 'mastered' && <CheckCircle2 size={12} />}
+                        {isQuestionCompleted(q) && <CheckCircle2 size={12} />}
                         {meta.label}
                       </span>
                       {q.branches.length > 0 && (
@@ -522,7 +546,7 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
                     <div className="wl-material-q-actions">
                       <button
                         type="button"
-                        className={`wl-btn wl-btn-sm ${savedModel ? 'wl-btn-soft' : 'wl-btn-ghost'}`}
+                        className={`wl-btn wl-btn-sm ${savedModel ? 'wl-btn-soft is-saved-pop' : 'wl-btn-ghost'}`}
                         title={savedModel ? '已收藏到思维模型库（点击取消）' : '收藏本题到思维模型库'}
                         onClick={(e) => {
                           e.stopPropagation();

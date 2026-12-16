@@ -4,6 +4,363 @@ import { AppearanceSettings } from '../core/types';
 
 interface BackgroundPatternProps {
   appearance: AppearanceSettings;
+  readingMode?: boolean;
+}
+
+/**
+ * Theme-tailored living vector scenes (GPU-composited SVG skeleton animations).
+ * Layered gracefully along screen margins & depth planes so they enrich every theme
+ * without competing with reading text; completely unmounted when user selects Static mode.
+ */
+function renderLivingScene(themeId: string): React.ReactNode {
+  switch (themeId) {
+    case 'journal':
+      return (
+        <div className="wl-live-scene is-journal">
+          {/* Top-left articulated ginkgo bough swaying in a gentle breeze */}
+          <svg
+            className="wl-live-bough is-ginkgo-tl"
+            viewBox="0 0 320 260"
+            fill="none"
+          >
+            <g className="wl-sway-stem" style={{ transformOrigin: '8px 18px' }}>
+              <path
+                d="M-8 14 C 52 30, 118 54, 186 108 C 216 132, 244 150, 272 158"
+                stroke="#8E683E"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeOpacity="0.62"
+              />
+              <path
+                d="M96 48 C 122 34, 152 24, 188 26"
+                stroke="#8E683E"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeOpacity="0.52"
+              />
+              <path
+                d="M144 76 C 132 108, 126 136, 134 166"
+                stroke="#8E683E"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeOpacity="0.48"
+              />
+              {/* Leaf cluster 1 */}
+              <g className="wl-sway-leaf-a" style={{ transformOrigin: '94px 48px' }}>
+                <path
+                  d="M94 48 L72 64 C52 54, 48 30, 68 22 C74 30, 78 36, 82 40 C86 32, 92 26, 102 22 C116 32, 110 54, 94 48 Z"
+                  fill="rgba(229, 187, 104, 0.56)"
+                  stroke="#9C7343"
+                  strokeWidth="1.25"
+                />
+              </g>
+              {/* Leaf cluster 2 */}
+              <g className="wl-sway-leaf-b" style={{ transformOrigin: '186px 26px' }}>
+                <path
+                  d="M186 26 L204 18 C222 10, 242 22, 234 40 C224 40, 216 38, 212 36 C216 42, 222 48, 222 56 C206 60, 188 46, 186 26 Z"
+                  fill="rgba(218, 174, 88, 0.52)"
+                  stroke="#9C7343"
+                  strokeWidth="1.2"
+                />
+              </g>
+              {/* Leaf cluster 3 */}
+              <g className="wl-sway-leaf-c" style={{ transformOrigin: '134px 162px' }}>
+                <path
+                  d="M134 162 L134 176 C112 178, 102 198, 116 212 C124 204, 129 198, 134 192 C139 198, 144 204, 152 212 C166 198, 156 178, 134 176 Z"
+                  fill="rgba(232, 194, 114, 0.50)"
+                  stroke="#9C7343"
+                  strokeWidth="1.2"
+                />
+              </g>
+              {/* Tip ginkgo fan */}
+              <g className="wl-sway-leaf-b" style={{ transformOrigin: '266px 156px' }}>
+                <path
+                  d="M266 156 L278 160 C296 146, 314 158, 308 176 C298 176, 290 174, 285 172 C290 178, 296 184, 296 194 C278 198, 264 180, 266 156 Z"
+                  fill="rgba(222, 178, 94, 0.54)"
+                  stroke="#9C7343"
+                  strokeWidth="1.2"
+                />
+              </g>
+            </g>
+          </svg>
+
+          {/* Bottom-right ginkgo sprig swaying gently */}
+          <svg
+            className="wl-live-bough is-ginkgo-br"
+            viewBox="0 0 280 240"
+            fill="none"
+          >
+            <g className="wl-sway-stem-slow" style={{ transformOrigin: '272px 230px' }}>
+              <path
+                d="M286 244 C 236 206, 186 176, 128 134 C 98 112, 74 96, 48 88"
+                stroke="#8E683E"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeOpacity="0.54"
+              />
+              <path
+                d="M178 170 C 194 134, 206 106, 202 74"
+                stroke="#8E683E"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeOpacity="0.46"
+              />
+              <g className="wl-sway-leaf-a" style={{ transformOrigin: '202px 76px' }}>
+                <path
+                  d="M202 76 L202 64 C182 62, 174 42, 188 30 C194 38, 198 44, 202 48 C206 44, 210 38, 216 30 C230 42, 222 62, 202 64 Z"
+                  fill="rgba(226, 184, 102, 0.50)"
+                  stroke="#9C7343"
+                  strokeWidth="1.2"
+                />
+              </g>
+              <g className="wl-sway-leaf-c" style={{ transformOrigin: '52px 88px' }}>
+                <path
+                  d="M52 88 L40 84 C24 96, 8 82, 16 64 C26 66, 33 68, 38 71 C33 64, 28 58, 30 48 C46 46, 58 64, 52 88 Z"
+                  fill="rgba(218, 170, 88, 0.48)"
+                  stroke="#9C7343"
+                  strokeWidth="1.2"
+                />
+              </g>
+            </g>
+          </svg>
+        </div>
+      );
+
+    case 'whale':
+      return (
+        <div className="wl-live-scene is-whale">
+          {/* Primary deep-sea articulated blue whale with fluid S-curve body & tail undulation */}
+          <div className="wl-whale-glider is-main">
+            <svg className="wl-whale-svg" viewBox="0 0 460 190" fill="none">
+              <defs>
+                <linearGradient id="wlWhaleGrad" x1="0" y1="0" x2="1" y2="0.4">
+                  <stop offset="0%" stopColor="#66B2D8" stopOpacity="0.44" />
+                  <stop offset="55%" stopColor="#3B7FA8" stopOpacity="0.34" />
+                  <stop offset="100%" stopColor="#8BD2F2" stopOpacity="0.46" />
+                </linearGradient>
+                <linearGradient id="wlWhaleBelly" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#B8E6FA" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#4A8EB8" stopOpacity="0.06" />
+                </linearGradient>
+              </defs>
+              <g className="wl-whale-torso" style={{ transformOrigin: '245px 96px' }}>
+                {/* Articulated tail peduncle + nested fluke fin */}
+                <g className="wl-whale-tail" style={{ transformOrigin: '176px 98px' }}>
+                  <path
+                    d="M192 84 C 154 88, 118 94, 84 100 C 118 112, 154 114, 192 114 Z"
+                    fill="url(#wlWhaleGrad)"
+                    stroke="#8FD6F5"
+                    strokeOpacity="0.45"
+                    strokeWidth="1.2"
+                  />
+                  <g className="wl-whale-fluke" style={{ transformOrigin: '86px 100px' }}>
+                    <path
+                      d="M92 98 C 68 82, 42 58, 18 52 C 30 74, 42 88, 56 100 C 42 112, 30 126, 22 146 C 46 138, 70 116, 92 104 Z"
+                      fill="url(#wlWhaleGrad)"
+                      stroke="#9EE0FA"
+                      strokeOpacity="0.52"
+                      strokeWidth="1.25"
+                    />
+                  </g>
+                </g>
+
+                {/* Main whale head & streamlined torso */}
+                <path
+                  d="M174 84 C 218 60, 294 52, 366 64 C 404 71, 434 86, 444 102 C 434 116, 404 126, 356 128 C 292 130, 226 124, 174 114 Z"
+                  fill="url(#wlWhaleGrad)"
+                  stroke="#9EE0FA"
+                  strokeOpacity="0.52"
+                  strokeWidth="1.35"
+                />
+                {/* Soft throat pleats / luminous belly */}
+                <path
+                  d="M274 118 C 324 122, 384 120, 428 106 C 396 122, 336 129, 274 124 Z"
+                  fill="url(#wlWhaleBelly)"
+                />
+                {/* Dorsal ridge */}
+                <path
+                  d="M214 69 C 222 58, 232 58, 236 67"
+                  stroke="#9EE0FA"
+                  strokeOpacity="0.45"
+                  strokeWidth="1.3"
+                  fill="rgba(116, 190, 226, 0.24)"
+                />
+                {/* Articulated pectoral fin */}
+                <g className="wl-whale-fin" style={{ transformOrigin: '322px 116px' }}>
+                  <path
+                    d="M326 112 C 306 128, 282 146, 260 154 C 276 136, 292 122, 306 112 Z"
+                    fill="rgba(128, 206, 240, 0.36)"
+                    stroke="#A6E4FC"
+                    strokeOpacity="0.48"
+                    strokeWidth="1.15"
+                  />
+                </g>
+                {/* Gentle starlight speckles on whale back */}
+                <circle cx="386" cy="96" r="2.1" fill="#E6F8FF" fillOpacity="0.72" />
+                <circle cx="348" cy="78" r="1.6" fill="#C4EEFF" fillOpacity="0.62" />
+                <circle cx="310" cy="72" r="2" fill="#E6F8FF" fillOpacity="0.56" />
+                <circle cx="270" cy="76" r="1.4" fill="#C4EEFF" fillOpacity="0.52" />
+                <circle cx="238" cy="84" r="1.5" fill="#E6F8FF" fillOpacity="0.45" />
+              </g>
+            </svg>
+          </div>
+
+          {/* Distant depth companion whale */}
+          <div className="wl-whale-glider is-distant">
+            <svg className="wl-whale-svg" viewBox="0 0 320 120" fill="none">
+              <g className="wl-whale-torso" style={{ transformOrigin: '160px 60px' }}>
+                <g className="wl-whale-tail" style={{ transformOrigin: '124px 62px' }}>
+                  <path
+                    d="M132 54 C 102 58, 76 62, 54 64 C 76 72, 104 72, 132 72 Z"
+                    fill="rgba(116, 192, 228, 0.24)"
+                  />
+                  <g className="wl-whale-fluke" style={{ transformOrigin: '54px 64px' }}>
+                    <path
+                      d="M58 62 C 42 50, 26 36, 12 34 C 20 48, 28 56, 36 64 C 28 72, 20 80, 14 92 C 30 88, 44 74, 58 66 Z"
+                      fill="rgba(124, 202, 236, 0.26)"
+                    />
+                  </g>
+                </g>
+                <path
+                  d="M122 54 C 156 38, 212 34, 262 44 C 288 49, 304 58, 308 66 C 300 74, 280 80, 246 82 C 200 84, 156 78, 122 72 Z"
+                  fill="rgba(116, 192, 228, 0.24)"
+                />
+              </g>
+            </svg>
+          </div>
+        </div>
+      );
+
+    case 'nature':
+      return (
+        <div className="wl-live-scene is-nature">
+          {/* Hanging forest botanical sprig top-right */}
+          <svg className="wl-live-bough is-nature-tr" viewBox="0 0 300 260" fill="none">
+            <g className="wl-sway-stem" style={{ transformOrigin: '292px 8px' }}>
+              <path
+                d="M298 -4 C 254 44, 216 96, 178 168 C 164 194, 154 216, 146 238"
+                stroke="#4F7E5B"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeOpacity="0.52"
+              />
+              <g className="wl-sway-leaf-a" style={{ transformOrigin: '240px 64px' }}>
+                <path d="M240 64 C216 54, 198 62, 192 78 C212 86, 230 78, 240 64 Z" fill="rgba(114,174,132,0.44)" stroke="#4F7E5B" strokeWidth="1.2" />
+              </g>
+              <g className="wl-sway-leaf-b" style={{ transformOrigin: '214px 104px' }}>
+                <path d="M214 104 C236 100, 256 112, 258 130 C236 134, 220 122, 214 104 Z" fill="rgba(128,184,142,0.42)" stroke="#4F7E5B" strokeWidth="1.2" />
+              </g>
+              <g className="wl-sway-leaf-c" style={{ transformOrigin: '188px 148px' }}>
+                <path d="M188 148 C164 142, 146 154, 142 172 C164 176, 180 166, 188 148 Z" fill="rgba(110,168,128,0.42)" stroke="#4F7E5B" strokeWidth="1.2" />
+              </g>
+              <g className="wl-sway-leaf-a" style={{ transformOrigin: '152px 226px' }}>
+                <path d="M152 226 C132 232, 122 246, 128 258 C144 256, 156 244, 152 226 Z" fill="rgba(122,180,138,0.44)" stroke="#4F7E5B" strokeWidth="1.15" />
+              </g>
+            </g>
+          </svg>
+          {/* Bottom-left swaying fern */}
+          <svg className="wl-live-bough is-nature-bl" viewBox="0 0 240 220" fill="none">
+            <g className="wl-sway-stem-slow" style={{ transformOrigin: '12px 214px' }}>
+              <path d="M4 224 C 36 172, 76 128, 134 86" stroke="#4F7E5B" strokeWidth="2" strokeLinecap="round" strokeOpacity="0.46" />
+              <g className="wl-sway-leaf-b" style={{ transformOrigin: '62px 150px' }}>
+                <path d="M62 150 C48 128, 56 108, 74 106 C82 126, 76 142, 62 150 Z" fill="rgba(114,174,132,0.40)" stroke="#4F7E5B" strokeWidth="1.15" />
+              </g>
+              <g className="wl-sway-leaf-c" style={{ transformOrigin: '112px 104px' }}>
+                <path d="M112 104 C106 82, 120 66, 138 68 C140 88, 128 100, 112 104 Z" fill="rgba(128,184,142,0.42)" stroke="#4F7E5B" strokeWidth="1.15" />
+              </g>
+            </g>
+          </svg>
+        </div>
+      );
+
+    case 'saltblue':
+      return (
+        <div className="wl-live-scene is-saltblue">
+          {/* Drifting translucent hand-drawn cloud silhouettes */}
+          <svg className="wl-live-cloud is-c1" viewBox="0 0 240 84" fill="none">
+            <path
+              d="M28 64 H206 C220 64 230 55 228 43 C226 32 214 26 202 28 C196 14 180 8 164 14 C154 4 132 4 120 16 C106 10 86 14 78 28 C64 24 46 32 44 46 C32 46 22 54 28 64 Z"
+              fill="rgba(255, 255, 255, 0.56)"
+              stroke="rgba(120, 166, 206, 0.28)"
+              strokeWidth="1.4"
+            />
+          </svg>
+          <svg className="wl-live-cloud is-c2" viewBox="0 0 200 72" fill="none">
+            <path
+              d="M22 54 H172 C184 54 192 46 190 36 C188 26 176 22 166 24 C158 10 140 8 126 16 C112 8 92 14 84 26 C70 22 52 28 50 40 C36 40 24 46 22 54 Z"
+              fill="rgba(255, 255, 255, 0.46)"
+              stroke="rgba(120, 166, 206, 0.24)"
+              strokeWidth="1.3"
+            />
+          </svg>
+        </div>
+      );
+
+    case 'meadow':
+      return (
+        <div className="wl-live-scene is-meadow">
+          {/* Swaying moonlit meadow grass blades along bottom margins */}
+          <svg className="wl-live-grass is-grass-bl" viewBox="0 0 320 180" fill="none">
+            <path className="wl-grass-blade is-g1" style={{ transformOrigin: '36px 180px' }} d="M36 184 C32 132, 42 84, 58 46" stroke="rgba(156, 204, 174, 0.42)" strokeWidth="2.4" strokeLinecap="round" />
+            <path className="wl-grass-blade is-g2" style={{ transformOrigin: '78px 180px' }} d="M78 184 C74 126, 90 74, 118 32" stroke="rgba(176, 222, 188, 0.36)" strokeWidth="2" strokeLinecap="round" />
+            <path className="wl-grass-blade is-g3" style={{ transformOrigin: '126px 180px' }} d="M126 184 C120 138, 134 98, 154 66" stroke="rgba(148, 198, 168, 0.34)" strokeWidth="1.8" strokeLinecap="round" />
+            <path className="wl-grass-blade is-g2" style={{ transformOrigin: '182px 180px' }} d="M182 184 C188 144, 202 108, 224 82" stroke="rgba(166, 212, 182, 0.28)" strokeWidth="1.7" strokeLinecap="round" />
+          </svg>
+          <svg className="wl-live-grass is-grass-br" viewBox="0 0 320 180" fill="none">
+            <path className="wl-grass-blade is-g2" style={{ transformOrigin: '284px 180px' }} d="M284 184 C286 128, 272 78, 250 38" stroke="rgba(156, 204, 174, 0.42)" strokeWidth="2.4" strokeLinecap="round" />
+            <path className="wl-grass-blade is-g1" style={{ transformOrigin: '238px 180px' }} d="M238 184 C242 134, 228 86, 204 52" stroke="rgba(176, 222, 188, 0.36)" strokeWidth="2" strokeLinecap="round" />
+            <path className="wl-grass-blade is-g3" style={{ transformOrigin: '190px 180px' }} d="M190 184 C194 142, 182 104, 162 76" stroke="rgba(148, 198, 168, 0.32)" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        </div>
+      );
+
+    case 'cosmos':
+      return (
+        <div className="wl-live-scene is-cosmos">
+          {/* Slowly rotating celestial starlight orbital rings */}
+          <svg className="wl-live-orbit is-orbit-tr" viewBox="0 0 320 320" fill="none">
+            <g className="wl-orbit-spin-slow" style={{ transformOrigin: '160px 160px' }}>
+              <circle cx="160" cy="160" r="126" stroke="rgba(246, 226, 172, 0.22)" strokeWidth="1.1" strokeDasharray="8 10" />
+              <circle cx="286" cy="160" r="4.2" fill="#F6E2AC" fillOpacity="0.68" />
+            </g>
+            <g className="wl-orbit-spin-rev" style={{ transformOrigin: '160px 160px' }}>
+              <circle cx="160" cy="160" r="84" stroke="rgba(190, 216, 252, 0.22)" strokeWidth="1" strokeDasharray="4 8" />
+              <circle cx="160" cy="76" r="3.2" fill="#BED8FC" fillOpacity="0.72" />
+            </g>
+          </svg>
+        </div>
+      );
+
+    case 'prince-day':
+      return (
+        <div className="wl-live-scene is-prince-day">
+          {/* Delicate slowly rotating B612 golden orbital halo */}
+          <svg className="wl-live-orbit is-orbit-tl" viewBox="0 0 260 260" fill="none">
+            <g className="wl-orbit-spin-slow" style={{ transformOrigin: '130px 130px' }}>
+              <ellipse cx="130" cy="130" rx="96" ry="42" transform="rotate(-18 130 130)" stroke="rgba(218, 160, 72, 0.30)" strokeWidth="1.2" strokeDasharray="6 8" />
+              <circle cx="222" cy="100" r="3.5" fill="#DDA046" fillOpacity="0.68" />
+            </g>
+          </svg>
+        </div>
+      );
+
+    case 'prince-night':
+      return (
+        <div className="wl-live-scene is-prince-night">
+          {/* Flickering warm oil-lantern aura & drifting starlight ring */}
+          <div className="wl-lantern-flicker" />
+          <svg className="wl-live-orbit is-orbit-tl" viewBox="0 0 260 260" fill="none">
+            <g className="wl-orbit-spin-slow" style={{ transformOrigin: '130px 130px' }}>
+              <circle cx="130" cy="130" r="92" stroke="rgba(248, 224, 156, 0.20)" strokeWidth="1" strokeDasharray="5 9" />
+              <circle cx="222" cy="130" r="3.2" fill="#F8E09C" fillOpacity="0.7" />
+            </g>
+          </svg>
+        </div>
+      );
+
+    default:
+      return null;
+  }
 }
 
 function renderAmbientFx(themeId: string): React.ReactNode {
@@ -189,12 +546,15 @@ function renderAmbientFx(themeId: string): React.ReactNode {
 }
 
 /**
- * Renders ShuQian's background layer + smooth dual-layer theme cross-fade + subtle ambient motion:
- * 1. Smoothly cross-fades between previous and active wallpapers/themes (pure opacity, zero text blur)
- * 2. Supports 4 Day + 4 Night built-in line-art illustrations and user custom wallpapers
- * 3. Lightweight perimeter ambient effects (toggleable in Settings)
+ * Renders ShuQian's layered background canvas:
+ * 1. Smooth dual-layer cross-fade between wallpapers
+ * 2. Living GPU-composited theme SVG scenes (swaying ginkgo boughs, undulating swimming blue whale, etc.)
+ * 3. Instant Dynamic / Static toggle (`appearance.ambientMotion`) + automatic calm dimming in StudyRoom
  */
-export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({ appearance }) => {
+export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
+  appearance,
+  readingMode = false,
+}) => {
   const effective = normalizeAppearance(appearance);
   const preset = getActiveThemePreset(effective.themeId);
   const customImage = (effective.customBgDataUrl || '').trim();
@@ -238,7 +598,12 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({ appearance
   }, [activeImage]);
 
   return (
-    <div className="wl-bg-layer" aria-hidden="true">
+    <div
+      className="wl-bg-layer"
+      data-reading={readingMode ? '1' : '0'}
+      data-bg-motion={showFx ? 'dynamic' : 'static'}
+      aria-hidden="true"
+    >
       {!displayImage && <div className="wl-bg-dot-grid" />}
       {prevImage && (
         <div
@@ -250,11 +615,14 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({ appearance
       {displayImage && (
         <div
           key={`curr-${fadeNonce}`}
-          className={`wl-bg-photo ${fadeNonce > 0 && prevImage !== displayImage ? 'wl-bg-photo-in' : ''}`}
+          className={`wl-bg-photo ${showFx ? 'is-living-photo' : ''} ${fadeNonce > 0 && prevImage !== displayImage ? 'wl-bg-photo-in' : ''}`}
           style={{ backgroundImage: `url("${displayImage}")` }}
         />
       )}
       {(displayImage || prevImage) && <div className="wl-bg-veil" />}
+      <div className="wl-bg-grain" />
+      {showFx && <div className="wl-bg-atmosphere" />}
+      {showFx && effective.themeId !== 'custom' && renderLivingScene(effective.themeId)}
       {showFx && (
         <div key={`fx-${effective.themeId}`} className="wl-ambient-fx">
           {renderAmbientFx(effective.themeId)}

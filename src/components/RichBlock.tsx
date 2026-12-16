@@ -108,6 +108,45 @@ export function escapePipesInTableMath(src: string): string {
     .join('\n');
 }
 
+// Normalize CJK fullwidth / ASCII punctuation adjacent to `**bold**` delimiters so CommonMark
+// never leaves literal `**` around phrases like `有没有**「xxx」**这条` or `看**（核心）**点`.
+const CJK_OR_PUNCT_EDGE_RE =
+  /^[「」『』【】《》〈〉（）()[\]“”‘’"'，。！？：；、…—～·]|.*[「」『』【】《》〈〉（）()[\]“”‘’"'，。！？：；、…—～·]$/;
+
+export function normalizeCjkBoldDelimiters(src: string): string {
+  if (!src || !src.includes('**')) return src;
+  const masks: string[] = [];
+  const maskToken = (match: string) => {
+    const idx = masks.length;
+    masks.push(match);
+    return `\uE000WLMSK${idx}\uE001`;
+  };
+
+  // Mask fenced code blocks, inline code spans, and KaTeX math so we never touch code or math operators.
+  let work = src
+    .replace(/```[\s\S]*?```/g, maskToken)
+    .replace(/`[^`\n]+`/g, maskToken)
+    .replace(/\$\$[\s\S]+?\$\$/g, maskToken)
+    .replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/g, maskToken);
+
+  work = work.replace(
+    /(?<!\*)\*\*(?!\s|\*)((?:(?!\*\*)[^\n])+?)(?<!\s|\*)\*\*(?!\*)/g,
+    (full, inner: string, offset: number, fullStr: string) => {
+      const prevChar = offset > 0 ? fullStr[offset - 1] : '';
+      const nextChar = fullStr[offset + full.length] || '';
+      const hasTightNeighbor =
+        (prevChar !== '' && !/\s/.test(prevChar)) || (nextChar !== '' && !/\s/.test(nextChar));
+      if (hasTightNeighbor && CJK_OR_PUNCT_EDGE_RE.test(inner)) {
+        return `<strong>${inner}</strong>`;
+      }
+      return full;
+    }
+  );
+
+  if (masks.length === 0) return work;
+  return work.replace(/\uE000WLMSK(\d+)\uE001/g, (_m, i: string) => masks[Number(i)] ?? '');
+}
+
 // Escape raw HTML/SVG tags leaked in Markdown prose or user quotes so DOMPurify never mounts an unstyled black <rect>
 function escapeRawSvgHtmlTags(src: string): string {
   if (!src || !src.includes('<')) return src;
@@ -371,8 +410,8 @@ export function MathInline({
   const activeForeign = isForeignLanguageStudy(foreignLang) ? foreignLang : undefined;
 
   const html = useMemo(() => {
-    const normalized = escapeRawSvgHtmlTags(
-      sanitizeNoteHighlightMarkers(normalizeMathDelimiters(text || ''))
+    const normalized = normalizeCjkBoldDelimiters(
+      escapeRawSvgHtmlTags(sanitizeNoteHighlightMarkers(normalizeMathDelimiters(text || '')))
     );
     const parsed = markdown.parseInline(normalized, { async: false });
     const fragment = DOMPurify.sanitize(parsed, {
@@ -414,8 +453,10 @@ export function MathMarkdown({
   const prefixRef = useRef(`md-${Math.random().toString(36).slice(2, 7)}`);
 
   const html = useMemo(() => {
-    const normalized = escapeRawSvgHtmlTags(
-      sanitizeNoteHighlightMarkers(escapePipesInTableMath(normalizeMathDelimiters(content || '')))
+    const normalized = normalizeCjkBoldDelimiters(
+      escapeRawSvgHtmlTags(
+        sanitizeNoteHighlightMarkers(escapePipesInTableMath(normalizeMathDelimiters(content || '')))
+      )
     );
     const fragment = DOMPurify.sanitize(markdown.parse(normalized, { async: false }), {
       ...mathSanitizer,
@@ -1025,20 +1066,100 @@ function StepsCard({
   const step = Math.min(page, total);
   const [expanded, setExpanded] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const prevStepRef = useRef(1);
 
   useEffect(() => {
-    for (const el of stage.current?.querySelectorAll<SVGElement>('[data-say]') ?? []) {
+    const root = stage.current;
+    if (!root) return;
+    const prevStep = prevStepRef.current;
+    const advancing = !expanded && step > prevStep;
+    const allowDrawAnim =
+      advancing &&
+      typeof document !== 'undefined' &&
+      document.documentElement.dataset.ambient !== '0' &&
+      !(typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+    for (const el of root.querySelectorAll<SVGElement>('[data-say]')) {
       el.style.display = 'none';
       el.setAttribute('aria-hidden', 'true');
     }
-    for (const el of stage.current?.querySelectorAll<SVGElement>('[data-step]') ?? []) {
-      const visible = expanded || isStepVisible(el.getAttribute('data-step'), step);
+
+    const newlyRevealed: SVGElement[] = [];
+    for (const el of root.querySelectorAll<SVGElement>('[data-step]')) {
+      const attr = el.getAttribute('data-step');
+      const visible = expanded || isStepVisible(attr, step);
+      const wasVisible = isStepVisible(attr, prevStep);
       el.style.opacity = visible ? '1' : '0';
       el.style.pointerEvents = visible ? '' : 'none';
-      if (visible) el.removeAttribute('aria-hidden');
-      else el.setAttribute('aria-hidden', 'true');
+      if (visible) {
+        el.removeAttribute('aria-hidden');
+        if (allowDrawAnim && !wasVisible) newlyRevealed.push(el);
+      } else {
+        el.setAttribute('aria-hidden', 'true');
+      }
     }
-  }, [html, step, expanded]);
+
+    // Live-pen SVG stroke-dashoffset animation for newly added step strokes/arrows
+    if (newlyRevealed.length > 0) {
+      const geoSelector = 'path, line, polyline, polygon, circle, ellipse, rect';
+      const shapes: SVGGeometryElement[] = [];
+      for (const node of newlyRevealed) {
+        if (node.matches(geoSelector) && typeof (node as unknown as SVGGeometryElement).getTotalLength === 'function') {
+          shapes.push(node as unknown as SVGGeometryElement);
+        }
+        for (const child of node.querySelectorAll<SVGGeometryElement>(geoSelector)) {
+          if (typeof child.getTotalLength === 'function') shapes.push(child);
+        }
+      }
+      shapes.forEach((shape, idx) => {
+        try {
+          const cs = window.getComputedStyle(shape);
+          if (!cs.stroke || cs.stroke === 'none') return;
+          const len = shape.getTotalLength();
+          if (!Number.isFinite(len) || len <= 1 || len > 4000) return;
+          // Preserve dashed strokes without overriding author dash patterns
+          if (cs.strokeDasharray && cs.strokeDasharray !== 'none') return;
+          shape.style.transition = 'none';
+          shape.style.strokeDasharray = `${len}`;
+          shape.style.strokeDashoffset = `${len}`;
+          shape.getBoundingClientRect();
+          const delayMs = Math.min(idx * 42, 220);
+          shape.style.transition = `stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms`;
+          shape.style.strokeDashoffset = '0';
+          window.setTimeout(() => {
+            shape.style.strokeDasharray = '';
+            shape.style.strokeDashoffset = '';
+            shape.style.transition = '';
+          }, 560 + delayMs);
+        } catch {
+          // Ignore non-rendered SVG geometry
+        }
+      });
+    }
+
+    prevStepRef.current = expanded ? total : step;
+  }, [html, step, expanded, total]);
+
+  // Listen to desktop StudyRoom keyboard navigation (`ArrowLeft` / `ArrowRight`)
+  useEffect(() => {
+    if (disabled || total <= 1) return;
+    const onStepNav = (ev: Event) => {
+      const ce = ev as CustomEvent<{ delta: -1 | 1; handled?: boolean }>;
+      if (!ce.detail || ce.detail.handled) return;
+      const root = stage.current;
+      if (!root) return;
+      const rect = root.getBoundingClientRect();
+      if (rect.height <= 0 || rect.bottom < 80 || rect.top > window.innerHeight - 60) return;
+      ce.detail.handled = true;
+      setExpanded(false);
+      setPage((curr) => {
+        const clamped = Math.min(curr, total);
+        return Math.max(1, Math.min(total, clamped + ce.detail.delta));
+      });
+    };
+    window.addEventListener('shuqian:step-nav', onStepNav);
+    return () => window.removeEventListener('shuqian:step-nav', onStepNav);
+  }, [disabled, total]);
 
   function goTo(next: number) {
     setExpanded(false);

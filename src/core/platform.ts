@@ -22,6 +22,13 @@ export interface ElectronBridge {
   openExternal: (url: string) => void;
   openDataFolder: () => void;
   readClipboardText?: () => Promise<string>;
+  fetchWebPage?: (url: string) => Promise<{
+    ok: boolean;
+    html?: string;
+    finalUrl?: string;
+    contentType?: string;
+    error?: string;
+  }>;
   startOpenRouterPkce?: () => Promise<{ ok: boolean; apiKey?: string; error?: string; canceled?: boolean }>;
   cancelOpenRouterPkce?: () => void;
   localTtsRuntime?: () => Promise<{ ok: boolean; error?: string }>;
@@ -65,6 +72,35 @@ export interface ElectronBridge {
   ttsCacheWrite?: (key: string, base64: string, mime: string) => Promise<{ ok: boolean }>;
   ttsCacheStats?: () => Promise<{ count: number; sizeMB: number }>;
   ttsCacheClear?: () => Promise<{ ok: boolean }>;
+  lanSyncStart?: (params: { backupJson: string; ttlMs?: number }) => Promise<{
+    ok: boolean;
+    status?: {
+      running: boolean;
+      port: number;
+      token: string;
+      urls: string[];
+      primaryUrl: string;
+      expiresAt: number;
+      lastSyncedAt?: number;
+      syncCount: number;
+    };
+    error?: string;
+  }>;
+  lanSyncUpdate?: (backupJson: string) => Promise<{ ok: boolean }>;
+  lanSyncStop?: () => Promise<{ ok: boolean }>;
+  lanSyncStatus?: () => Promise<{
+    running: boolean;
+    port: number;
+    token: string;
+    urls: string[];
+    primaryUrl: string;
+    expiresAt: number;
+    lastSyncedAt?: number;
+    syncCount: number;
+  }>;
+  onLanSyncPeerMerged?: (
+    cb: (payload: { backupJson: string; receivedAt: number }) => void
+  ) => () => void;
 }
 
 declare global {

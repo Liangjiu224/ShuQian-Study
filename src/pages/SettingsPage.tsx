@@ -15,7 +15,10 @@ import {
   FolderOpen,
   ImagePlus,
   KeyRound,
+  Loader2,
   Palette,
+  QrCode,
+  RefreshCw,
   RotateCcw,
   Save,
   ScanEye,
@@ -29,13 +32,23 @@ import {
   Wifi,
   XCircle,
 } from '../components/ShuQianIcons';
+import { ApiQuickStartCard } from '../components/ApiQuickStartCard';
+import { LanSyncModal } from '../components/LanSyncModal';
 import { SmoothAccordion } from '../components/SmoothCollapse';
 import { VoiceStudioSection } from '../components/VoiceStudioSection';
 import { WallpaperCropModal } from '../components/WallpaperCropModal';
 import { testProviderConnection } from '../core/ai/client';
 import { detectClipboardApiKey, MAIN_API_PRESETS, VISION_API_PRESETS } from '../core/ai/presets';
+import { openSafeExternalUrl } from '../core/ai/safe-links';
 import { getDict } from '../core/i18n/translations';
 import { getDataLocationLabel, isDesktopElectron } from '../core/platform';
+import {
+  checkGithubReleaseUpdate,
+  getAppVersion,
+  getCachedReleaseUpdate,
+  ReleaseUpdateInfo,
+  SHUQIAN_RELEASES_PAGE_URL,
+} from '../core/update-check';
 import {
   createDatabaseBackupJson,
   MergeStats,
@@ -280,6 +293,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
   const [showMainKey, setShowMainKey] = useState(false);
   const [showVisionKey, setShowVisionKey] = useState(false);
   const [testingMain, setTestingMain] = useState(false);
+  const [keepQuickStartOpen, setKeepQuickStartOpen] = useState(false);
   const [mainTestResult, setMainTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingVision, setTestingVision] = useState(false);
   const [visionTestResult, setVisionTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -301,6 +315,11 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
   } | null>(null);
   const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [lanSyncOpen, setLanSyncOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState<string>(() => getAppVersion());
+  const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(() => getCachedReleaseUpdate());
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState('');
   const [clipboardCandidate, setClipboardCandidate] = useState<{ key: string; hintProvider?: string } | null>(null);
   const dismissedClipboardKey = useRef('');
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
@@ -320,6 +339,53 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
       if (presetToastTimer.current) clearTimeout(presetToastTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const initVersionAndCheck = async () => {
+      let currentVer = getAppVersion();
+      if (isDesktopElectron() && window.warmlamp?.getAppVersion) {
+        try {
+          const desktopVer = await window.warmlamp.getAppVersion();
+          if (desktopVer && desktopVer.trim()) currentVer = desktopVer.trim();
+        } catch {
+          // fallback to build version
+        }
+      }
+      if (!alive) return;
+      setAppVersion(currentVer);
+      const cached = getCachedReleaseUpdate(currentVer);
+      if (cached) setUpdateInfo(cached);
+      const res = await checkGithubReleaseUpdate({ currentVersion: currentVer, force: false });
+      if (alive && res.ok) {
+        setUpdateInfo(res.info);
+      }
+    };
+    void initVersionAndCheck();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleManualCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatusMsg('');
+    try {
+      const res = await checkGithubReleaseUpdate({ currentVersion: appVersion, force: true });
+      if (res.ok) {
+        setUpdateInfo(res.info);
+        setUpdateStatusMsg(
+          res.info.hasUpdate
+            ? `发现新版本 v${res.info.latestVersion}，可前往 GitHub Releases 下载更新。`
+            : `当前已是最新版本（v${appVersion}）。`
+        );
+      } else {
+        setUpdateStatusMsg(res.error);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const flashPresetToast = (msg: string) => {
     setPresetToast(msg);
@@ -1017,6 +1083,26 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
           <p style={{ margin: 0, color: 'var(--ink-2)', fontSize: '0.94rem' }}>{t.settingsSubtitle}</p>
         </div>
 
+        {updateInfo?.hasUpdate && (
+          <div className="wl-update-hint-bar" role="status" aria-live="polite">
+            <div className="wl-update-hint-main">
+              <Sparkles size={15} color="var(--accent)" />
+              <span>
+                发现舒芊新版本 <strong className="wl-mono-num">v{updateInfo.latestVersion}</strong>
+                <span className="wl-update-hint-cur">（当前 v{appVersion}）</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="wl-btn wl-btn-soft wl-btn-sm"
+              onClick={() => openSafeExternalUrl(updateInfo.releaseUrl || SHUQIAN_RELEASES_PAGE_URL)}
+            >
+              <ExternalLink size={13} />
+              <span>查看更新并下载</span>
+            </button>
+          </div>
+        )}
+
         <div className="wl-subtabs" style={{ marginBottom: 4, alignSelf: 'flex-start' }}>
           <button
             className={`wl-subtab ${settingsTab === 'appearance' ? 'active' : ''}`}
@@ -1436,7 +1522,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                 />
                 <code style={{ minWidth: 38, color: 'var(--ink-2)' }}>{effAppearance.cardAlpha ?? DEFAULT_APPEARANCE.cardAlpha}%</code>
                 <span style={{ fontSize: '0.78rem', color: 'var(--ink-3)', fontWeight: 500 }}>
-                  （0% 完全透明透出背景）
+                  （0% 极透玻璃透出画卷 ↔ 100% 实底厚纸）
                 </span>
               </label>
             </div>
@@ -1462,8 +1548,8 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
               </div>
 
               <div className="wl-setting-seg-row">
-                <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>{t.ambientMotionLabel}</span>
-                <div className="wl-seg-group wl-seg-wrap" data-seg-cols="2">
+                <span style={{ fontWeight: 700, fontSize: '0.92rem' }}>主题背景形态：</span>
+                <div className="wl-seg-group wl-seg-wrap" data-seg-cols="2" role="group" aria-label="主题背景动态与静态切换">
                   <button
                     type="button"
                     className={`wl-seg-btn ${effAppearance.ambientMotion !== false ? 'active' : ''}`}
@@ -1471,7 +1557,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <Sparkles size={14} />
-                      <span>{t.ambientMotionOn}</span>
+                      <span>动态画卷（枝叶摇曳 / 蓝鲸游弋）</span>
                     </span>
                   </button>
                   <button
@@ -1479,7 +1565,7 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                     className={`wl-seg-btn ${effAppearance.ambientMotion === false ? 'active' : ''}`}
                     onClick={() => setAppearance({ ambientMotion: false })}
                   >
-                    {t.ambientMotionOff}
+                    静态画面（纯静谧壁纸）
                   </button>
                 </div>
               </div>
@@ -1585,8 +1671,30 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
                     <Palette size={17} color="var(--accent)" />
                     <strong style={{ fontSize: '1.02rem' }}>主题画面（日 / 夜 8 款）</strong>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--ink-3)' }}>悬停看简介</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <div
+                      className="wl-seg-group wl-bg-motion-quick-switch"
+                      role="group"
+                      aria-label="主题背景动态与静态开关"
+                    >
+                      <button
+                        type="button"
+                        className={`wl-seg-btn ${effAppearance.ambientMotion !== false ? 'active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                        onClick={() => setAppearance({ ambientMotion: true })}
+                      >
+                        <Sparkles size={12} />
+                        <span>动态画卷</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`wl-seg-btn ${effAppearance.ambientMotion === false ? 'active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                        onClick={() => setAppearance({ ambientMotion: false })}
+                      >
+                        <span>静态画面</span>
+                      </button>
+                    </div>
                     <button
                       type="button"
                       className="wl-btn wl-btn-ghost wl-btn-sm"
@@ -1823,6 +1931,38 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
 
         {settingsTab === 'api' && (
           <div key="settings-api" className="wl-tab-panel" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {!mainActiveReady || keepQuickStartOpen ? (
+          <ApiQuickStartCard
+            variant="wizard"
+            onAppliedProvider={(next) => {
+              setKeepQuickStartOpen(true);
+              setMainDraft(next);
+              mainDraftCacheRef.current[next.presetId || 'custom'] = next;
+              setMainTestResult(null);
+            }}
+          />
+        ) : (
+          <SmoothAccordion
+            defaultOpen={false}
+            summary={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Sparkles size={16} color="var(--accent)" />
+                <span>30 秒免费模型上手引导 · 一键试发示例题</span>
+              </div>
+            }
+            hint="智谱 GLM-4-Flash / 魔搭 / 硅基流动 / 本机 Ollama"
+          >
+            <ApiQuickStartCard
+              variant="wizard"
+              onAppliedProvider={(next) => {
+                setKeepQuickStartOpen(true);
+                setMainDraft(next);
+                mainDraftCacheRef.current[next.presetId || 'custom'] = next;
+                setMainTestResult(null);
+              }}
+            />
+          </SmoothAccordion>
+        )}
         {clipboardCandidate && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, padding: '10px 14px', borderRadius: 12, background: 'var(--ok-soft)', border: '1px solid var(--ok-border)' }}>
             <div style={{ fontSize: 13, color: 'var(--ink)' }}>
@@ -2500,6 +2640,14 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
               </label>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="wl-btn wl-btn-primary wl-btn-sm"
+                onClick={() => setLanSyncOpen(true)}
+              >
+                <QrCode size={14} />
+                <span>局域网 Wi-Fi 扫码同步</span>
+              </button>
               <button type="button" className="wl-btn wl-btn-soft wl-btn-sm" onClick={handleExportBackup}>
                 <Download size={14} />
                 <span>导出完整备份 (.json)</span>
@@ -2579,10 +2727,58 @@ export const SettingsPage: React.FC<{ initialTab?: 'appearance' | 'api' }> = ({
               </div>
             )}
           </div>
+
+          {/* Gentle GitHub Releases Update Check */}
+          <div className="wl-version-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 14 }}>版本与更新检查</strong>
+                <span className="wl-version-badge wl-mono-num">v{appVersion}</span>
+                {updateInfo?.hasUpdate && (
+                  <span className="wl-version-new-pill wl-mono-num">
+                    可更新至 v{updateInfo.latestVersion}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="wl-btn wl-btn-soft wl-btn-sm"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleManualCheckUpdate()}
+                >
+                  {checkingUpdate ? <Loader2 size={13} className="wl-spin" /> : <RefreshCw size={13} />}
+                  <span>{checkingUpdate ? '正在检查…' : '检查更新'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wl-btn wl-btn-ghost wl-btn-sm"
+                  onClick={() => openSafeExternalUrl(updateInfo?.releaseUrl || SHUQIAN_RELEASES_PAGE_URL)}
+                >
+                  <ExternalLink size={13} />
+                  <span>GitHub Releases</span>
+                </button>
+              </div>
+            </div>
+            <div style={{ fontSize: 12.4, color: 'var(--ink-2)', lineHeight: 1.55 }}>
+              {updateStatusMsg ? (
+                <span>{updateStatusMsg}</span>
+              ) : updateInfo?.hasUpdate ? (
+                <span>
+                  检测到新版本 <strong className="wl-mono-num">v{updateInfo.latestVersion}</strong>
+                  {updateInfo.releaseNotes ? `：${updateInfo.releaseNotes}` : '，可按需前往 GitHub Releases 下载安装包。'}
+                </span>
+              ) : (
+                <span>启动时每 12 小时静默核对一次 GitHub Releases，无弹窗打扰；离线环境下完全静默。</span>
+              )}
+            </div>
+          </div>
         </section>
           </div>
         )}
       </div>
+
+      <LanSyncModal open={lanSyncOpen} onClose={() => setLanSyncOpen(false)} />
 
       <WallpaperCropModal
         open={Boolean(cropDraft)}

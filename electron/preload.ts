@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('warmlamp', {
   openExternal: (url: string) => ipcRenderer.send('shell:open-external', url),
   openDataFolder: () => ipcRenderer.send('shell:open-data-folder'),
   readClipboardText: () => ipcRenderer.invoke('clipboard:read-text'),
+  fetchWebPage: (url: string) => ipcRenderer.invoke('web:fetch-article', url),
   startOpenRouterPkce: () => ipcRenderer.invoke('auth:openrouter-pkce'),
   cancelOpenRouterPkce: () => ipcRenderer.send('auth:openrouter-pkce-cancel'),
   localTtsRuntime: () => ipcRenderer.invoke('tts:local-runtime'),
@@ -47,4 +48,17 @@ contextBridge.exposeInMainWorld('warmlamp', {
     ipcRenderer.invoke('tts:cache-write', key, base64, mime),
   ttsCacheStats: () => ipcRenderer.invoke('tts:cache-stats'),
   ttsCacheClear: () => ipcRenderer.invoke('tts:cache-clear'),
+  lanSyncStart: (params: { backupJson: string; ttlMs?: number }) =>
+    ipcRenderer.invoke('lan-sync:start', params),
+  lanSyncUpdate: (backupJson: string) => ipcRenderer.invoke('lan-sync:update', backupJson),
+  lanSyncStop: () => ipcRenderer.invoke('lan-sync:stop'),
+  lanSyncStatus: () => ipcRenderer.invoke('lan-sync:status'),
+  onLanSyncPeerMerged: (cb: (payload: { backupJson: string; receivedAt: number }) => void) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: { backupJson: string; receivedAt: number }
+    ) => cb(payload);
+    ipcRenderer.on('lan-sync:peer-merged', listener);
+    return () => ipcRenderer.removeListener('lan-sync:peer-merged', listener);
+  },
 });

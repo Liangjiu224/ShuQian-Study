@@ -307,6 +307,16 @@ export type TeachingBlock =
   | MasteryReadyBlock
   | SourceBlock;
 
+export interface MemoryRecallSummary {
+  count: number;
+  label: string;
+  concepts: Array<{
+    concept: string;
+    category: MemoryCategory;
+    subject?: string;
+  }>;
+}
+
 export interface TeachingTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -315,6 +325,7 @@ export interface TeachingTurn {
   hidden?: boolean;
   blocks: TeachingBlock[];
   rawText?: string;
+  memoryRecall?: MemoryRecallSummary;
   streaming?: boolean;
   error?: string;
 }
@@ -576,6 +587,7 @@ export interface QuickChatMessage {
   images?: string[];
   attachments?: QuickChatAttachment[];
   followUps?: string[];
+  memoryRecall?: MemoryRecallSummary;
   createdAt: number;
   streaming?: boolean;
   error?: string;

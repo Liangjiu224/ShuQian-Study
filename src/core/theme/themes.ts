@@ -1028,27 +1028,89 @@ function ensureWebFontStylesheet(id: string, href?: string, fallbackHref?: strin
 }
 
 let lastAppliedThemeSig = '';
+let lastAppliedDark: boolean | null = null;
 let themeSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+let themeSnapRaf1: number | null = null;
+let themeSnapRaf2: number | null = null;
+
+export interface CardAlphaTokens {
+  readingAlpha: number;
+  paneAlpha: number;
+  glassAlpha: number;
+  controlAlpha: number;
+  veilOpacity: number;
+  blurPx: number;
+  transparentCards: boolean;
+}
+
+/**
+ * Linear, perceptibly distinct card opacity mapping across 0% (crystal-clear glass) to 100% (solid paper).
+ * Never hijacked by contrast presets so dragging the slider always responds immediately.
+ */
+export function computeCardAlphaTokens(rawAlpha: number): CardAlphaTokens {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawAlpha) ? rawAlpha : 50)));
+  const readingAlpha = Math.round(clamped * 0.96); // 0% -> 0%, 50% -> 48%, 100% -> 96%
+  const paneAlpha = Math.round(clamped * 0.86); // 0% -> 0%, 50% -> 43%, 100% -> 86%
+  const glassAlpha = Math.round(8 + clamped * 0.80); // 0% -> 8%, 50% -> 48%, 100% -> 88%
+  const controlAlpha = Math.min(96, Math.round(4 + clamped * 0.92)); // 0% -> 4%, 50% -> 50%, 100% -> 96%
+  const veilOpacity = Number((0.05 + (clamped / 100) * 0.85).toFixed(2));
+  const blurPx = clamped <= 12 ? 3 : clamped <= 35 ? 9 : 16;
+  return {
+    readingAlpha,
+    paneAlpha,
+    glassAlpha,
+    controlAlpha,
+    veilOpacity,
+    blurPx,
+    transparentCards: clamped <= 30,
+  };
+}
 
 export function applyAppearanceToDocument(appearance?: AppearanceSettings): void {
   if (typeof document === 'undefined') return;
   const effective = normalizeAppearance(appearance);
   const vars = resolveAppearanceVars(effective);
   const root = document.documentElement;
+  const dark = isAppearanceDark(effective);
 
   const themeSig = `${effective.themeId}|${effective.activeCustomThemeId || ''}|${vars.paper}|${vars.sheet}|${vars.accent}|${vars.ink}|${vars.ruleBold}|${effective.themeId === 'custom' && effective.customBgDataUrl ? '1' : '0'}`;
-  if (lastAppliedThemeSig && lastAppliedThemeSig !== themeSig) {
+  const polarityFlipped = lastAppliedDark !== null && lastAppliedDark !== dark;
+
+  if (polarityFlipped) {
+    // Crossing day <-> night: snap all text/surface tokens atomically in one frame
+    // to prevent white-on-light transient contrast mismatch while background art still cross-fades.
+    if (themeSwitchTimer) {
+      clearTimeout(themeSwitchTimer);
+      themeSwitchTimer = null;
+    }
+    root.dataset.themeSwitching = '0';
+    root.dataset.themeSnap = '1';
+    if (typeof requestAnimationFrame === 'function') {
+      if (themeSnapRaf1 !== null) cancelAnimationFrame(themeSnapRaf1);
+      if (themeSnapRaf2 !== null) cancelAnimationFrame(themeSnapRaf2);
+      themeSnapRaf1 = requestAnimationFrame(() => {
+        themeSnapRaf1 = null;
+        themeSnapRaf2 = requestAnimationFrame(() => {
+          themeSnapRaf2 = null;
+          root.dataset.themeSnap = '0';
+        });
+      });
+    } else {
+      root.dataset.themeSnap = '0';
+    }
+  } else if (lastAppliedThemeSig && lastAppliedThemeSig !== themeSig) {
+    root.dataset.themeSnap = '0';
     root.dataset.themeSwitching = '1';
     if (themeSwitchTimer) clearTimeout(themeSwitchTimer);
     themeSwitchTimer = setTimeout(() => {
       root.dataset.themeSwitching = '0';
       themeSwitchTimer = null;
-    }, 640);
+    }, 280);
   }
   lastAppliedThemeSig = themeSig;
+  lastAppliedDark = dark;
 
   const contrastLevel: TextContrastLevel = effective.textContrast || 'standard';
-  const dark = isAppearanceDark(effective);
   const inkTarget = dark ? '#FFFFFF' : '#0A0908';
   const resolvedInk =
     contrastLevel === 'ultra'
@@ -1108,8 +1170,8 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.style.setProperty('--card-shadow-theme', vars.cardShadow);
   root.style.setProperty('--bg-veil', vars.veilCss);
 
-  const edgeStyle = effective.cardEdgeStyle || 'bold';
-  const cardBw = edgeStyle === 'soft' ? '1px' : edgeStyle === 'crisp' ? '1.5px' : '2px';
+  const edgeStyle = effective.cardEdgeStyle || 'soft';
+  const cardBw = edgeStyle === 'bold' ? '1.5px' : '1px';
   const cardEdge =
     edgeStyle === 'soft' ? vars.rule : edgeStyle === 'crisp' ? vars.ruleCrisp : vars.ruleBold;
   const btnEdge =
@@ -1120,18 +1182,15 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.style.setProperty('--btn-bw', cardBw);
   root.style.setProperty('--btn-edge', btnEdge);
   const rawCardAlpha = effective.cardAlpha ?? DEFAULT_APPEARANCE.cardAlpha;
-  const cardAlpha =
-    contrastLevel === 'ultra'
-      ? Math.max(rawCardAlpha, 80)
-      : contrastLevel === 'high'
-        ? Math.max(rawCardAlpha, 58)
-        : rawCardAlpha;
+  const alphaTokens = computeCardAlphaTokens(rawCardAlpha);
   root.style.setProperty('--fade-ms', `${effective.transitionMs || 680}ms`);
   root.style.setProperty('--bg-opacity', ((effective.bgOpacity ?? DEFAULT_APPEARANCE.bgOpacity) / 100).toFixed(2));
-  root.style.setProperty('--card-alpha-pct', `${cardAlpha}%`);
-  root.style.setProperty('--card-alpha-pane-pct', `${Math.round(cardAlpha * 0.78)}%`);
-  root.style.setProperty('--card-alpha-topbar-pct', `${Math.round(cardAlpha * 0.94)}%`);
-  root.style.setProperty('--card-alpha-control-pct', `${Math.round(cardAlpha * 0.96)}%`);
+  root.style.setProperty('--bg-veil-opacity', String(alphaTokens.veilOpacity));
+  root.style.setProperty('--card-blur', `${alphaTokens.blurPx}px`);
+  root.style.setProperty('--card-alpha-pct', `${alphaTokens.readingAlpha}%`);
+  root.style.setProperty('--card-alpha-pane-pct', `${alphaTokens.paneAlpha}%`);
+  root.style.setProperty('--card-alpha-topbar-pct', `${alphaTokens.glassAlpha}%`);
+  root.style.setProperty('--card-alpha-control-pct', `${alphaTokens.controlAlpha}%`);
 
   const scaleInfo = FONT_SCALES.find((f) => f.id === effective.fontScale) || FONT_SCALES[1];
   root.style.setProperty('--font-base', `${scaleInfo.basePx}px`);
@@ -1154,7 +1213,7 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.dataset.theme = effective.themeId;
   root.dataset.dark = dark ? '1' : '0';
   root.dataset.ambient = effective.ambientMotion === false ? '0' : '1';
-  root.dataset.transparentCards = cardAlpha <= 20 ? '1' : '0';
+  root.dataset.transparentCards = alphaTokens.transparentCards ? '1' : '0';
   root.dataset.edge = edgeStyle;
   root.dataset.corners = cornerStyle;
   root.dataset.contrast = contrastLevel;

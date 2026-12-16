@@ -5,6 +5,7 @@ import type {
   HintsBlock,
   LearnerMemoryItem,
   MemoryCategory,
+  MemoryRecallSummary,
   ProviderConfig,
   SessionHandoffNote,
   TeachingTurn,
@@ -175,22 +176,68 @@ export function extractLocalMemorySignals(params: {
   }));
 }
 
-export function buildMemoryContextForPrompt(
+export interface MemoryContextResult {
+  context: string;
+  recall?: MemoryRecallSummary;
+}
+
+export function formatMemoryRecallSummary(items: LearnerMemoryItem[]): MemoryRecallSummary | undefined {
+  if (!items.length) return undefined;
+  const unique: LearnerMemoryItem[] = [];
+  const seen = new Set<string>();
+  for (const m of items) {
+    const k = normalizeConceptKey(m.subject, m.concept);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    unique.push(m);
+  }
+  if (!unique.length) return undefined;
+
+  const top =
+    unique.find((m) => m.category === 'mastered') ||
+    unique.find((m) => m.category === 'weak') ||
+    unique[0];
+
+  const actionTail =
+    top.category === 'mastered'
+      ? `跳过「${top.concept}」基础推导`
+      : top.category === 'weak'
+        ? `重点留意「${top.concept}」`
+        : `按「${top.concept}」习惯讲解`;
+
+  return {
+    count: unique.length,
+    label: `已结合 ${unique.length} 条记忆 · ${actionTail}`,
+    concepts: unique.slice(0, 5).map((m) => ({
+      concept: m.concept,
+      category: m.category,
+      subject: m.subject,
+    })),
+  };
+}
+
+export function buildMemoryContextWithRecall(
   memories: LearnerMemoryItem[] | undefined,
   subjectHint?: string,
   enabled = true
-): string {
-  if (!enabled || !memories?.length) return '';
+): MemoryContextResult {
+  if (!enabled || !memories?.length) return { context: '' };
 
   const hint = (subjectHint || '').trim().toLowerCase();
+  const isDirectMatch = (m: LearnerMemoryItem): boolean => {
+    if (!hint) return false;
+    const sub = m.subject.trim().toLowerCase();
+    const concept = m.concept.trim().toLowerCase();
+    return Boolean(
+      (sub.length >= 2 && (hint.includes(sub) || sub.includes(hint))) ||
+        (concept.length >= 2 && (hint.includes(concept) || concept.includes(hint)))
+    );
+  };
+
   const scoreItem = (m: LearnerMemoryItem): number => {
-    const sub = m.subject.toLowerCase();
-    const sameSubject =
-      hint && (hint.includes(sub) || sub.includes(hint) || m.concept.toLowerCase().includes(hint))
-        ? 100
-        : 0;
+    const direct = isDirectMatch(m) ? 100 : 0;
     const isHabit = m.category === 'habit' ? 60 : 0;
-    return sameSubject + isHabit + m.hitCount * 2 + m.confidence;
+    return direct + isHabit + m.hitCount * 2 + m.confidence;
   };
 
   const ranked = [...memories].sort((a, b) => scoreItem(b) - scoreItem(a));
@@ -198,7 +245,7 @@ export function buildMemoryContextForPrompt(
   const weak = ranked.filter((m) => m.category === 'weak').slice(0, 6);
   const habits = ranked.filter((m) => m.category === 'habit').slice(0, 4);
 
-  if (!mastered.length && !weak.length && !habits.length) return '';
+  if (!mastered.length && !weak.length && !habits.length) return { context: '' };
 
   const lines: string[] = [
     '\n【后台静默参考：学习者过往掌握情况（严禁在回复中说出“记忆库”“系统标为已知”“自动跳过”等字眼，只默默体现在你从哪一步切入以及讲得详还是略）】',
@@ -227,7 +274,23 @@ export function buildMemoryContextForPrompt(
     }
   }
 
-  return lines.join('\n');
+  // Visible recall pill surfaces directly relevant domain matches + active learning habits
+  const matchedRelevant = [...mastered, ...weak].filter(isDirectMatch);
+  const recallPool = matchedRelevant.length > 0 ? [...matchedRelevant, ...habits] : habits;
+  const recall = formatMemoryRecallSummary(recallPool);
+
+  return {
+    context: lines.join('\n'),
+    recall,
+  };
+}
+
+export function buildMemoryContextForPrompt(
+  memories: LearnerMemoryItem[] | undefined,
+  subjectHint?: string,
+  enabled = true
+): string {
+  return buildMemoryContextWithRecall(memories, subjectHint, enabled).context;
 }
 
 interface DistillResultJson {
