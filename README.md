@@ -141,29 +141,41 @@
 
 ### 移动端（Android）
 
-移动端保留完整五栏导航与分层返回手势，并支持**自定义背景壁纸与半透明磨砂卡片调节**（下方截图为自定义壁纸效果）：
+移动端保留完整五栏导航与分层返回手势，内置 8 套日/夜动态画卷主题，并支持**自定义背景壁纸与半透明磨砂卡片调节**：
 
 <table>
   <tr>
-    <td width="25%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-01-home.jpg" alt="移动端书桌" width="100%" />
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-01-home.jpg" alt="移动端书桌主页" width="100%" />
       <br />
-      <sub><strong>书桌</strong> · 进度与资料</sub>
+      <sub><strong>书桌主页</strong> · 资料进度、错题讲义与今日待温习</sub>
     </td>
-    <td width="25%" align="center" valign="top">
+    <td width="33%" align="center" valign="top">
       <img src="./docs/screenshots/mobile-02-explore.jpg" alt="移动端自由探索" width="100%" />
       <br />
-      <sub><strong>自由探索</strong> · 路线与漫游</sub>
+      <sub><strong>自由探索</strong> · 四大模式与全局知识地图入口</sub>
     </td>
-    <td width="25%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-03-chat.jpg" alt="移动端舒芊对话" width="100%" />
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-03-explore-reading.jpg" alt="移动端伴学精读与自定义壁纸" width="100%" />
       <br />
-      <sub><strong>对话</strong> · 多文档随口问</sub>
+      <sub><strong>伴学精读（自定义壁纸）</strong> · 多色高亮、来源考据与侧栏追问</sub>
     </td>
-    <td width="25%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-04-models.jpg" alt="移动端思维模型" width="100%" />
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-04-chat.jpg" alt="移动端舒芊对话" width="100%" />
       <br />
-      <sub><strong>模型</strong> · 收藏与回跳</sub>
+      <sub><strong>舒芊对话</strong> · 多文档与截图随口共析</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-05-memory.jpg" alt="移动端学习记忆库" width="100%" />
+      <br />
+      <sub><strong>学习记忆库</strong> · 静默追踪已掌握与易错知识点</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-06-themes.jpg" alt="移动端主题与字体设置" width="100%" />
+      <br />
+      <sub><strong>主题与字体</strong> · 8 套日夜动态画卷与护眼字体</sub>
     </td>
   </tr>
 </table>
@@ -236,11 +248,11 @@ npm run build:android
 
 ## 写在最后
 
-用过传统 AI 聊天软件学东西的人可能都有同感：想靠它由浅入深地学点新东西，其实挺吃力的。AI 不清楚你原本掌握了多少，除非每次都给它写很详细的提示词，否则它通常会直接生成一大篇内容宽泛的长难文。尤其在 AI 快速发展的当下，信息密度越来越高，隔三差五就有新词冒出来，想借着传统对话软件从零到有地学明白一件事，阻力其实不小。
+用过传统 AI 聊天软件学东西的人可能都有同感：想靠它由浅入深地学些新东西，是有点吃力的。AI 不清楚你原本对概念掌握了多少，除非你每次都给它写很详细的提示词，否则它通常会直接生成一大篇内容宽泛的长难文。尤其在 AI 快速发展的当下，信息密度越来越高，隔三差五就有新词冒出来，想借着传统对话软件从零到有地搞明白一件事，阻力其实是不小的。
 
-当初动念头做「舒芊」，一来是想顺手解决这个痛点，二来也希望能借助 AI 工具帮正在读高中的妹妹辅导学习——毕竟她的高中成绩一直……你懂的（）
+当初动念头想做「舒芊」，一来是想试着解决一下这个痛点，二来也是希望能借助 AI 工具帮正在读高中的妹妹辅导学习——毕竟她的高中成绩一直有点……你懂的（）
 
-一边用一边改，折腾到最后感觉效果还不错？那就发布一下罢。如果刚好也能帮到你，那就更好了。
+一边用一边改，折腾到最后感觉好像效果还不错？那就发布一下罢。如果刚好也能帮到你，那就更好了。
 
 ---
 
