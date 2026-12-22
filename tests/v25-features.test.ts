@@ -169,7 +169,7 @@ describe('v2.5.0 features — DeepTutor D1-D6, Multi-select, DAG Horizontal, Mem
   });
 
   it('D3/D6: sanitizes flattery in memories, preserves source anchors, supersedes categories, and derives local handoff notes', () => {
-    expect(sanitizeMemoryText('已深刻掌握了递归且非常厉害')).toBe('已了递归且');
+    expect(sanitizeMemoryText('已深刻掌握了递归且非常厉害')).toBe('已掌握了递归');
 
     const initial = upsertLearnerMemories([], [
       {
@@ -370,6 +370,7 @@ describe('v2.5.0 features — DeepTutor D1-D6, Multi-select, DAG Horizontal, Mem
       bgOpacity: 92,
       transitionMs: 280,
       ambientMotion: false,
+      frostedGlass: 'soft',
     });
 
     // User changes both shared theme/font/contrast AND clean4a texture
@@ -412,6 +413,7 @@ describe('v2.5.0 features — DeepTutor D1-D6, Multi-select, DAG Horizontal, Mem
       bgOpacity: 74,
       transitionMs: 680,
       ambientMotion: true,
+      frostedGlass: 'soft',
     });
 
     // Legacy 17-field profile normalization strips shared fields cleanly and never overwrites theme/font on switch
@@ -439,6 +441,7 @@ describe('v2.5.0 features — DeepTutor D1-D6, Multi-select, DAG Horizontal, Mem
       bgOpacity: 50,
       transitionMs: 280,
       ambientMotion: false,
+      frostedGlass: 'soft',
     });
     const switchedFromLegacy = switchUiLayoutAppearance(withLegacyProfile, 'clean4a');
     expect(switchedFromLegacy.themeId).toBe('nature');

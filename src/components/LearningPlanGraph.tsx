@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AutoGrowField } from './AutoGrowField';
+import { SpringPillBg } from './SpringPillBg';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -247,9 +248,45 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const [extraTitle, setExtraTitle] = useState('');
-  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
-  const pinchStartRef = useRef<{ dist: number; scale: number; midX: number; midY: number } | null>(null);
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const panRef = useRef(pan);
+  panRef.current = pan;
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean } | null>(null);
+  const pinchStartRef = useRef<{
+    dist: number;
+    scale: number;
+    midX: number;
+    midY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
+  const suppressNodeClickUntilRef = useRef(0);
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  const clampPan = (nx: number, ny: number, targetScale: number): { x: number; y: number } => {
+    const vp = viewportRef.current;
+    if (!vp) return { x: Math.round(nx), y: Math.round(ny) };
+    const vw = vp.clientWidth || 390;
+    const vh = vp.clientHeight || 320;
+    const contentW = layout.width * targetScale;
+    const contentH = layout.height * targetScale;
+    const margin = 72;
+    const minX = Math.min(margin, vw - contentW - margin);
+    const maxX = Math.max(vw - margin, margin);
+    const minY = Math.min(margin, vh - contentH - margin);
+    const maxY = Math.max(vh - margin, margin);
+    return {
+      x: Math.round(Math.max(minX, Math.min(maxX, nx))),
+      y: Math.round(Math.max(minY, Math.min(maxY, ny))),
+    };
+  };
+
+  const commitPan = (nx: number, ny: number, targetScale = scaleRef.current) => {
+    const clamped = clampPan(nx, ny, targetScale);
+    panRef.current = clamped;
+    setPan(clamped);
+  };
 
   useEffect(() => {
     if (activeLessonId && nodeById.has(activeLessonId)) {
@@ -267,13 +304,17 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
     const vw = vp.clientWidth || 860;
     const vh = vp.clientHeight || 520;
     const s = Math.min(1, Math.max(0.55, Math.min((vw - 40) / layout.width, (vh - 40) / layout.height)));
-    setScale(Number(s.toFixed(2)));
-    setPan({
+    const nextScale = Number(s.toFixed(2));
+    scaleRef.current = nextScale;
+    setScale(nextScale);
+    const nextPan = {
       x: orientation === 'horizontal'
-        ? Math.round(Math.max(20, (vw - layout.width * s) / 2))
-        : Math.round((vw - layout.width * s) / 2),
-      y: Math.round(Math.max(16, (vh - layout.height * s) / 2)),
-    });
+        ? Math.round(Math.max(20, (vw - layout.width * nextScale) / 2))
+        : Math.round((vw - layout.width * nextScale) / 2),
+      y: Math.round(Math.max(16, (vh - layout.height * nextScale) / 2)),
+    };
+    panRef.current = nextPan;
+    setPan(nextPan);
   };
 
   useEffect(() => {
@@ -295,19 +336,25 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
   }, [layout.width, layout.height, layout.nodes.length]);
 
   const zoomTo = (nextScale: number, anchor?: { x: number; y: number }) => {
+    const curScale = scaleRef.current;
+    const curPan = panRef.current;
     const clamped = Math.min(1.65, Math.max(0.45, Number(nextScale.toFixed(2))));
-    if (clamped === scale) return;
+    if (clamped === curScale) return;
     const vp = viewportRef.current;
     const vw = vp?.clientWidth || 860;
     const vh = vp?.clientHeight || 520;
     // When clicking +/- buttons without a cursor anchor, zoom gently around the upper-center
     // (or selected node) so the root node at top of the DAG is NEVER shoved off-screen above y=0!
     const sel = nodeById.get(selectedId) || layout.nodes[0];
-    const cx = anchor ? anchor.x : sel ? pan.x + (sel.x + sel.width / 2) * scale : vw / 2;
-    const cy = anchor ? anchor.y : sel ? Math.max(48, Math.min(vh * 0.45, pan.y + (sel.y + sel.height / 2) * scale)) : Math.min(vh * 0.28, 120);
-    const ratio = clamped / scale;
-    let nextPanX = Math.round(cx - (cx - pan.x) * ratio);
-    let nextPanY = Math.round(cy - (cy - pan.y) * ratio);
+    const cx = anchor ? anchor.x : sel ? curPan.x + (sel.x + sel.width / 2) * curScale : vw / 2;
+    const cy = anchor
+      ? anchor.y
+      : sel
+        ? Math.max(48, Math.min(vh * 0.45, curPan.y + (sel.y + sel.height / 2) * curScale))
+        : Math.min(vh * 0.28, 120);
+    const ratio = clamped / curScale;
+    let nextPanX = Math.round(cx - (cx - curPan.x) * ratio);
+    let nextPanY = Math.round(cy - (cy - curPan.y) * ratio);
     // Keep starting root node comfortably visible inside the viewport when zooming via toolbar buttons
     if (!anchor && layout.nodes[0]) {
       if (orientation === 'horizontal') {
@@ -322,9 +369,118 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
         }
       }
     }
-    setPan({ x: nextPanX, y: nextPanY });
+    scaleRef.current = clamped;
     setScale(clamped);
+    commitPan(nextPanX, nextPanY, clamped);
   };
+
+  // Native non-passive touch listeners so single-finger pan (even starting on top of a node!)
+  // and two-finger pinch-zoom never get stolen by Android WebView vertical scroll.
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const DRAG_THRESHOLD_PX = 8;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        const touch = e.touches[0];
+        pinchStartRef.current = null;
+        dragStartRef.current = {
+          x: touch.clientX,
+          y: touch.clientY,
+          panX: panRef.current.x,
+          panY: panRef.current.y,
+          moved: false,
+        };
+      } else if (e.touches.length >= 2) {
+        e.preventDefault();
+        setDragging(false);
+        dragStartRef.current = null;
+        const [t1, t2] = [e.touches[0], e.touches[1]];
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        const rect = vp.getBoundingClientRect();
+        pinchStartRef.current = {
+          dist,
+          scale: scaleRef.current,
+          midX: (t1.clientX + t2.clientX) / 2 - rect.left,
+          midY: (t1.clientY + t2.clientY) / 2 - rect.top,
+          panX: panRef.current.x,
+          panY: panRef.current.y,
+        };
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 1 && dragStartRef.current) {
+        const touch = e.touches[0];
+        const dx = touch.clientX - dragStartRef.current.x;
+        const dy = touch.clientY - dragStartRef.current.y;
+        if (!dragStartRef.current.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+          dragStartRef.current.moved = true;
+          setDragging(true);
+        }
+        if (dragStartRef.current.moved) {
+          e.preventDefault();
+          commitPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy);
+        }
+      } else if (e.touches.length >= 2 && pinchStartRef.current) {
+        e.preventDefault();
+        const [t1, t2] = [e.touches[0], e.touches[1]];
+        const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        if (pinchStartRef.current.dist > 10) {
+          const rect = vp.getBoundingClientRect();
+          const curMidX = (t1.clientX + t2.clientX) / 2 - rect.left;
+          const curMidY = (t1.clientY + t2.clientY) / 2 - rect.top;
+          const nextS = Math.min(
+            1.65,
+            Math.max(0.45, Number((pinchStartRef.current.scale * (dist / pinchStartRef.current.dist)).toFixed(2)))
+          );
+          const ratio = nextS / pinchStartRef.current.scale;
+          const nx = curMidX - (pinchStartRef.current.midX - pinchStartRef.current.panX) * ratio;
+          const ny = curMidY - (pinchStartRef.current.midY - pinchStartRef.current.panY) * ratio;
+          scaleRef.current = nextS;
+          setScale(nextS);
+          commitPan(nx, ny, nextS);
+          suppressNodeClickUntilRef.current = Date.now() + 260;
+        }
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (dragStartRef.current?.moved) {
+        suppressNodeClickUntilRef.current = Date.now() + 260;
+      }
+      if (e.touches.length === 1) {
+        // Remaining finger after pinch: re-anchor cleanly for seamless pan
+        const touch = e.touches[0];
+        pinchStartRef.current = null;
+        dragStartRef.current = {
+          x: touch.clientX,
+          y: touch.clientY,
+          panX: panRef.current.x,
+          panY: panRef.current.y,
+          moved: true,
+        };
+        setDragging(true);
+        return;
+      }
+      setDragging(false);
+      dragStartRef.current = null;
+      pinchStartRef.current = null;
+    };
+
+    vp.addEventListener('touchstart', onTouchStart, { passive: false });
+    vp.addEventListener('touchmove', onTouchMove, { passive: false });
+    vp.addEventListener('touchend', onTouchEnd, { passive: true });
+    vp.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      vp.removeEventListener('touchstart', onTouchStart);
+      vp.removeEventListener('touchmove', onTouchMove);
+      vp.removeEventListener('touchend', onTouchEnd);
+      vp.removeEventListener('touchcancel', onTouchEnd);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout.width, layout.height]);
   const selectedNode = nodeById.get(selectedId) || layout.nodes[0] || null;
   const completedCount = layout.nodes.filter((n) => n.lesson.status === 'completed').length;
 
@@ -358,6 +514,7 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
               onClick={() => handleSetOrientation('horizontal')}
               title="从左到右横向平铺（适合电脑宽屏）"
             >
+              {orientation === 'horizontal' && <SpringPillBg layoutId="wl-seg-dag-orient" />}
               横向
             </button>
             <button
@@ -367,6 +524,7 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
               onClick={() => handleSetOrientation('vertical')}
               title="从上到下纵向排布"
             >
+              {orientation === 'vertical' && <SpringPillBg layoutId="wl-seg-dag-orient" />}
               纵向
             </button>
           </div>
@@ -401,23 +559,30 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
         </div>
       </div>
 
-      {/* Interactive Pan/Zoom DAG Canvas */}
+      {/* Interactive Pan/Zoom DAG Canvas (full-surface drag including over nodes via 8px tap/drag threshold) */}
       <div
         ref={viewportRef}
         className={`wl-dag-viewport ${dragging ? 'is-dragging' : ''}`}
         onMouseDown={(e) => {
-          if ((e.target as HTMLElement | null)?.closest('.wl-dag-node, .wl-dag-inspector, .wl-dag-add-bar')) return;
-          setDragging(true);
-          dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+          if (e.button !== 0) return;
+          dragStartRef.current = { x: e.clientX, y: e.clientY, panX: panRef.current.x, panY: panRef.current.y, moved: false };
         }}
         onMouseMove={(e) => {
-          if (!dragging || !dragStartRef.current) return;
-          setPan({
-            x: dragStartRef.current.panX + (e.clientX - dragStartRef.current.x),
-            y: dragStartRef.current.panY + (e.clientY - dragStartRef.current.y),
-          });
+          if (!dragStartRef.current) return;
+          const dx = e.clientX - dragStartRef.current.x;
+          const dy = e.clientY - dragStartRef.current.y;
+          if (!dragStartRef.current.moved && Math.hypot(dx, dy) >= 8) {
+            dragStartRef.current.moved = true;
+            setDragging(true);
+          }
+          if (dragStartRef.current.moved) {
+            commitPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy);
+          }
         }}
         onMouseUp={() => {
+          if (dragStartRef.current?.moved) {
+            suppressNodeClickUntilRef.current = Date.now() + 220;
+          }
           setDragging(false);
           dragStartRef.current = null;
         }}
@@ -431,50 +596,8 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
             const rect = viewportRef.current?.getBoundingClientRect();
             const anchor = rect ? { x: e.clientX - rect.left, y: e.clientY - rect.top } : undefined;
             const delta = e.deltaY > 0 ? -0.08 : 0.08;
-            zoomTo(scale + delta, anchor);
+            zoomTo(scaleRef.current + delta, anchor);
           }
-        }}
-        onTouchStart={(e) => {
-          if ((e.target as HTMLElement | null)?.closest('.wl-dag-node, .wl-dag-inspector, .wl-dag-add-bar')) return;
-          if (e.touches.length === 1) {
-            const touch = e.touches[0];
-            setDragging(true);
-            pinchStartRef.current = null;
-            dragStartRef.current = { x: touch.clientX, y: touch.clientY, panX: pan.x, panY: pan.y };
-          } else if (e.touches.length === 2) {
-            setDragging(false);
-            dragStartRef.current = null;
-            const [t1, t2] = [e.touches[0], e.touches[1]];
-            const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-            const rect = viewportRef.current?.getBoundingClientRect();
-            pinchStartRef.current = {
-              dist,
-              scale,
-              midX: (t1.clientX + t2.clientX) / 2 - (rect?.left || 0),
-              midY: (t1.clientY + t2.clientY) / 2 - (rect?.top || 0),
-            };
-          }
-        }}
-        onTouchMove={(e) => {
-          if (e.touches.length === 1 && dragStartRef.current) {
-            const touch = e.touches[0];
-            setPan({
-              x: dragStartRef.current.panX + (touch.clientX - dragStartRef.current.x),
-              y: dragStartRef.current.panY + (touch.clientY - dragStartRef.current.y),
-            });
-          } else if (e.touches.length === 2 && pinchStartRef.current) {
-            const [t1, t2] = [e.touches[0], e.touches[1]];
-            const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
-            if (pinchStartRef.current.dist > 10) {
-              const targetScale = pinchStartRef.current.scale * (dist / pinchStartRef.current.dist);
-              zoomTo(targetScale, { x: pinchStartRef.current.midX, y: pinchStartRef.current.midY });
-            }
-          }
-        }}
-        onTouchEnd={() => {
-          setDragging(false);
-          dragStartRef.current = null;
-          pinchStartRef.current = null;
         }}
       >
         <div
@@ -580,8 +703,14 @@ export const LearningPlanGraph: React.FC<LearningPlanGraphProps> = ({
                   width: Math.round(node.width * scale),
                   minHeight: Math.round(node.height * scale),
                 }}
-                onClick={() => setSelectedId(node.id)}
-                onDoubleClick={() => onEnterLesson(node.id)}
+                onClick={() => {
+                  if (Date.now() < suppressNodeClickUntilRef.current) return;
+                  setSelectedId(node.id);
+                }}
+                onDoubleClick={() => {
+                  if (Date.now() < suppressNodeClickUntilRef.current) return;
+                  onEnterLesson(node.id);
+                }}
               >
                 <div className="wl-dag-node-top">
                   <span className="wl-dag-node-stage">{node.stageTitle.split('：')[0]}</span>

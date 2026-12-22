@@ -4,7 +4,13 @@ import { BrainCircuit, Compass, Copy, Home, MessageCircle, Minus, Moon, Search, 
 import { getDict } from '../core/i18n/translations';
 import { isDesktopElectron } from '../core/platform';
 import { useStore } from '../core/store/store';
-import { isAppearanceDark, normalizeAppearance } from '../core/theme/themes';
+import {
+  isAppearanceDark,
+  normalizeAppearance,
+  preloadAndDecodeWallpaper,
+  resolveTargetWallpaperUrl,
+  runThemeSwitchTransition,
+} from '../core/theme/themes';
 import { ThemePresetId } from '../core/types';
 
 export type NavTab = 'home' | 'explore' | 'chat' | 'models' | 'settings';
@@ -51,6 +57,45 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     else lastDayThemeRef.current = effAppearance.themeId;
   }, [effAppearance.themeId, isDark]);
 
+  // Idle preheat of current & complementary day/night wallpaper into strong-ref LRU cache
+  // so the very first click on the sun/moon button is as silky as the Nth click.
+  useEffect(() => {
+    const warm = () => {
+      const currentUrl = resolveTargetWallpaperUrl(effAppearance);
+      if (currentUrl) void preloadAndDecodeWallpaper(currentUrl, 1500);
+      const oppositeTheme = isDark ? lastDayThemeRef.current : lastNightThemeRef.current;
+      const oppositeUrl = resolveTargetWallpaperUrl({
+        ...effAppearance,
+        themeId: oppositeTheme,
+        patternId: 'theme-art',
+        activeCustomThemeId: '',
+      });
+      if (oppositeUrl) void preloadAndDecodeWallpaper(oppositeUrl, 1500);
+    };
+    type IdleWindow = Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const win = typeof window !== 'undefined' ? (window as IdleWindow) : null;
+    if (win?.requestIdleCallback) {
+      const idleId = win.requestIdleCallback(warm, { timeout: 1400 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(warm, 1200);
+    return () => window.clearTimeout(timer);
+  }, [effAppearance.themeId, effAppearance.customBgDataUrl, isDark]);
+
+  const handlePreheatOppositeTheme = () => {
+    const nextTheme = isDark ? lastDayThemeRef.current : lastNightThemeRef.current;
+    const targetUrl = resolveTargetWallpaperUrl({
+      ...effAppearance,
+      themeId: nextTheme,
+      patternId: 'theme-art',
+      activeCustomThemeId: '',
+    });
+    if (targetUrl) void preloadAndDecodeWallpaper(targetUrl, 1200);
+  };
+
   const hasApi =
     Boolean(db.settings.mainProvider.apiKey.trim()) ||
     db.settings.mainProvider.baseUrl.includes('127.0.0.1') ||
@@ -62,17 +107,30 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     return window.warmlamp.onMaximizeChange(setMaximized);
   }, [desktop]);
 
-  const handleToggleDayNight = () => {
+  const handleToggleDayNight = (e: React.MouseEvent<HTMLButtonElement>) => {
     const nextTheme = isDark ? lastDayThemeRef.current : lastNightThemeRef.current;
-    updateSettings((prev) => ({
-      ...prev,
-      appearance: {
-        ...normalizeAppearance(prev.appearance),
-        themeId: nextTheme,
-        patternId: 'theme-art',
-        activeCustomThemeId: '',
+    const nextAppearance = {
+      ...effAppearance,
+      themeId: nextTheme,
+      patternId: 'theme-art' as const,
+      activeCustomThemeId: '',
+    };
+    void runThemeSwitchTransition({
+      currentAppearance: effAppearance,
+      nextAppearance,
+      event: e,
+      commit: () => {
+        updateSettings((prev) => ({
+          ...prev,
+          appearance: {
+            ...normalizeAppearance(prev.appearance),
+            themeId: nextTheme,
+            patternId: 'theme-art',
+            activeCustomThemeId: '',
+          },
+        }));
       },
-    }));
+    });
   };
 
   const navLabels: Record<NavTab, string> = {
@@ -140,6 +198,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
         <button
           className="wl-mode-toggle"
+          onPointerEnter={handlePreheatOppositeTheme}
+          onFocus={handlePreheatOppositeTheme}
+          onTouchStart={handlePreheatOppositeTheme}
           onClick={handleToggleDayNight}
           title={isDark ? '切换回日间治愈模式' : '切换到黑夜护眼模式'}
           aria-label={isDark ? '切换回日间治愈模式' : '切换到黑夜护眼模式'}

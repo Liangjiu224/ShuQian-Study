@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   MessageSquareText,
   PanelRight,
   PictureInPicture2,
@@ -13,6 +15,7 @@ import { MathInline, RichBlock } from './RichBlock';
 import { AutoGrowComposer } from './AutoGrowComposer';
 import { SpeakButton } from './SpeakButton';
 import { TurnCheckGroup } from './TurnCheckGroup';
+import { useAnimatedPresence } from './useAnimatedPresence';
 
 const DOCK_SNAP_STOPS = [360, 480, 600] as const;
 
@@ -65,6 +68,7 @@ function getInitialFloatRect(): FloatRect {
 }
 
 interface SideBranchDrawerProps {
+  open?: boolean;
   branches: SideBranch[];
   activeBranchId: string | null;
   onSelectBranch: (id: string) => void;
@@ -83,6 +87,7 @@ interface SideBranchDrawerProps {
 }
 
 export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
+  open = true,
   branches,
   activeBranchId,
   onSelectBranch,
@@ -107,25 +112,35 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
   const [freshBranchId, setFreshBranchId] = useState<string | null>(null);
   const [draggingDock, setDraggingDock] = useState(false);
   const [liveDragWidth, setLiveDragWidth] = useState<number>(dockWidth);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const sheetDragStartYRef = useRef<number | null>(null);
+  const sheetDraggedRef = useRef(false);
   const [floatRect, setFloatRect] = useState<FloatRect>(getInitialFloatRect);
   const floatRectRef = useRef(floatRect);
   floatRectRef.current = floatRect;
+  const presence = useAnimatedPresence(open, '--motion-sheet-ms', 320);
+
+  useEffect(() => {
+    if (!presence.mounted) {
+      setMobileExpanded(false);
+    }
+  }, [presence.mounted]);
 
   // Auto-scroll to top ONLY when a brand-new branch is prepended at index 0 (never during in-branch option clicks or streaming!)
+  const topBranchId = branches[0]?.id ?? null;
   useEffect(() => {
-    const topId = branches[0]?.id ?? null;
-    if (topId && topId !== prevTopBranchIdRef.current) {
-      prevTopBranchIdRef.current = topId;
-      prevActiveBranchIdRef.current = topId;
-      setFreshBranchId(topId);
+    if (topBranchId && topBranchId !== prevTopBranchIdRef.current) {
+      prevTopBranchIdRef.current = topBranchId;
+      prevActiveBranchIdRef.current = topBranchId;
+      setFreshBranchId(topBranchId);
       requestAnimationFrame(() => {
         listRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       });
-      const timer = window.setTimeout(() => setFreshBranchId((cur) => (cur === topId ? null : cur)), 1600);
+      const timer = window.setTimeout(() => setFreshBranchId((cur) => (cur === topBranchId ? null : cur)), 1600);
       return () => window.clearTimeout(timer);
     }
-    prevTopBranchIdRef.current = topId;
-  }, [branches]);
+    prevTopBranchIdRef.current = topBranchId;
+  }, [topBranchId]);
 
   // Only scroll card into view when explicitly switching activeBranchId (e.g. clicking another branch card or badge)
   useEffect(() => {
@@ -157,9 +172,20 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
     return () => window.removeEventListener('resize', clampToViewport);
   }, [floating]);
 
+  const dockDragCleanupRef = useRef<(() => void) | null>(null);
+  const floatDragCleanupRef = useRef<(() => void) | null>(null);
+  const latestDockWidthRef = useRef(dockWidth);
+  latestDockWidthRef.current = dockWidth;
+
+  useEffect(() => () => {
+    dockDragCleanupRef.current?.();
+    floatDragCleanupRef.current?.();
+  }, []);
+
   const startDockResize = (e: React.MouseEvent) => {
     if (floating || !onResizeDockWidth) return;
     e.preventDefault();
+    dockDragCleanupRef.current?.();
     const startX = e.clientX;
     const startW = dockWidth;
     setDraggingDock(true);
@@ -169,24 +195,33 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
     const onMove = (mv: MouseEvent) => {
       const maxW = Math.min(680, Math.round(window.innerWidth * 0.56));
       const next = snapDockWidth(startW + (startX - mv.clientX), maxW, mv.altKey);
+      latestDockWidthRef.current = next;
       setLiveDragWidth(next);
-      onResizeDockWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       setDraggingDock(false);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (dockDragCleanupRef.current === cleanup) dockDragCleanupRef.current = null;
     };
+    const onUp = () => {
+      cleanup();
+      onResizeDockWidth(latestDockWidthRef.current);
+    };
+    dockDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const startFloatDrag = (e: React.MouseEvent) => {
     if (!floating) return;
     if ((e.target as HTMLElement | null)?.closest('button')) return;
     e.preventDefault();
+    floatDragCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const init = floatRectRef.current;
@@ -198,24 +233,32 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
       const nextY = Math.min(Math.max(106, init.y + (mv.clientY - startY)), Math.max(106, vh - init.h - 12));
       setFloatRect((prev) => ({ ...prev, x: Math.round(nextX), y: Math.round(nextY) }));
     };
-    const onUp = () => {
+    const cleanup = () => {
       document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (floatDragCleanupRef.current === cleanup) floatDragCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       try {
         localStorage.setItem(FLOAT_RECT_STORAGE_KEY, JSON.stringify(floatRectRef.current));
       } catch {
         // Ignore storage failure
       }
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
     };
+    floatDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const startFloatResize = (e: React.MouseEvent) => {
     if (!floating) return;
     e.preventDefault();
     e.stopPropagation();
+    floatDragCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
     const init = floatRectRef.current;
@@ -227,18 +270,25 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
       const nextH = Math.min(vh - init.y - 12, Math.max(360, init.h + (mv.clientY - startY)));
       setFloatRect((prev) => ({ ...prev, w: Math.round(nextW), h: Math.round(nextH) }));
     };
-    const onUp = () => {
+    const cleanup = () => {
       document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (floatDragCleanupRef.current === cleanup) floatDragCleanupRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
       try {
         localStorage.setItem(FLOAT_RECT_STORAGE_KEY, JSON.stringify(floatRectRef.current));
       } catch {
         // Ignore storage failure
       }
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
     };
+    floatDragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const submitDraft = (branchId: string) => {
@@ -248,21 +298,78 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
     onSendInBranch(branchId, txt);
   };
 
+  const handleSheetPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    sheetDragStartYRef.current = e.clientY;
+    sheetDraggedRef.current = false;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSheetPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (sheetDragStartYRef.current === null) return;
+    const dy = e.clientY - sheetDragStartYRef.current;
+    sheetDragStartYRef.current = null;
+    if (dy < -32) {
+      sheetDraggedRef.current = true;
+      setMobileExpanded(true);
+    } else if (dy > 40) {
+      sheetDraggedRef.current = true;
+      if (mobileExpanded) setMobileExpanded(false);
+      else onCloseDrawer();
+    }
+  };
+
+  if (!presence.mounted) return null;
+
   return (
-    <aside
-      className={`wl-branch-pane ${floating ? 'is-floating' : ''}`}
-      aria-label="侧栏并行追问"
-      style={
-        floating
-          ? {
-              left: floatRect.x,
-              top: floatRect.y,
-              width: floatRect.w,
-              height: floatRect.h,
-            }
-          : undefined
-      }
-    >
+    <>
+      {!floating && (
+        <div
+          className="wl-mobile-branch-backdrop"
+          data-motion-state={presence.state}
+          aria-hidden="true"
+          onClick={onCloseDrawer}
+        />
+      )}
+      <aside
+        className={`wl-branch-pane ${floating ? 'is-floating' : ''} ${mobileExpanded ? 'is-mobile-expanded' : ''}`}
+        data-motion-state={presence.state}
+        aria-label="侧栏并行追问"
+        style={
+          floating
+            ? {
+                left: floatRect.x,
+                top: floatRect.y,
+                width: floatRect.w,
+                height: floatRect.h,
+              }
+            : undefined
+        }
+      >
+        {!floating && (
+          <div className="wl-mobile-sheet-grabber-wrap">
+            <button
+              type="button"
+              className="wl-mobile-sheet-grabber"
+              aria-label={mobileExpanded ? '收回到半屏高度' : '展开侧栏至 82% 屏高'}
+              title={mobileExpanded ? '轻点恢复半屏，下拉收起' : '轻点或上滑展开侧栏'}
+              onPointerDown={handleSheetPointerDown}
+              onPointerUp={handleSheetPointerUp}
+              onClick={() => {
+                if (sheetDraggedRef.current) {
+                  sheetDraggedRef.current = false;
+                  return;
+                }
+                setMobileExpanded((v) => !v);
+              }}
+            >
+              <span className="wl-mobile-sheet-pill" aria-hidden="true" />
+            </button>
+          </div>
+        )}
       {!floating && onResizeDockWidth && (
         <div
           className={`wl-branch-resizer ${draggingDock ? 'is-dragging' : ''}`}
@@ -292,6 +399,17 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
           <span>侧栏并行问答 ({branches.length})</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {!floating && (
+            <button
+              type="button"
+              className="wl-win-btn wl-mobile-only-btn"
+              onClick={() => setMobileExpanded((v) => !v)}
+              title={mobileExpanded ? '恢复半屏高度' : '展开更高视野'}
+              aria-label={mobileExpanded ? '恢复半屏高度' : '展开更高视野'}
+            >
+              {mobileExpanded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+            </button>
+          )}
           {onToggleFloating && (
             <button
               type="button"
@@ -476,5 +594,6 @@ export const SideBranchDrawer: React.FC<SideBranchDrawerProps> = ({
         />
       )}
     </aside>
+    </>
   );
 };

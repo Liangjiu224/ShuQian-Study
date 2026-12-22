@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
+import { SpringPillBg } from './SpringPillBg';
 import { registerBackLayer } from '../core/navigation/back-stack';
 import { isDesktopElectron } from '../core/platform';
 import {
@@ -15,7 +16,13 @@ import {
   LanSyncDeltaStats,
   performLanTwoWaySync,
 } from '../core/store/lan-sync';
+import {
+  getLastLanSyncHostMerged,
+  setLanSyncHostOptions,
+  subscribeLanSyncHostMerged,
+} from '../core/store/lan-sync-state';
 import { useStore } from '../core/store/store';
+import { useAnimatedPresence } from './useAnimatedPresence';
 import {
   Camera,
   Check,
@@ -111,6 +118,25 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
   const importSettingsRef = useRef(importSettings);
   importSettingsRef.current = importSettings;
 
+  // Lifecycle & epoch guards so closing/switching tabs while getUserMedia resolves never leaks camera hardware
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const cameraEpochRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setLanSyncHostOptions({ importSettings, includeApiKeys });
+  }, [importSettings, includeApiKeys]);
+
   // Sync current URL from selected IP index
   const activeUrl = useMemo(() => {
     if (!serverStatus?.running || !serverStatus.urls.length) return '';
@@ -146,23 +172,21 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
     };
   }, [open, desktopCapable]);
 
-  // Listen for peer merged push-back from mobile on Desktop
+  // Listen for peer merges published by the top-level App listener (works even if modal was temporarily closed)
   useEffect(() => {
-    if (!open || !desktopCapable || !window.warmlamp?.onLanSyncPeerMerged) return;
-    return window.warmlamp.onLanSyncPeerMerged((payload) => {
-      const parsed = parseDatabaseBackup(payload.backupJson);
-      if (!parsed.ok) return;
-      const stats = importBackupData(parsed.data, {
-        mode: 'merge',
-        importSettings: importSettingsRef.current,
-        importApiKeys: includeApiKeysRef.current && Boolean(parsed.includesApiKeys),
-      });
-      setHostMergedInfo({ at: payload.receivedAt || Date.now(), stats });
+    if (!open || !desktopCapable) return;
+    const latest = getLastLanSyncHostMerged();
+    if (latest && serverStatus?.running && (!hostMergedInfo || latest.at > hostMergedInfo.at)) {
+      setHostMergedInfo(latest);
+    }
+    return subscribeLanSyncHostMerged((rec) => {
+      if (!mountedRef.current) return;
+      setHostMergedInfo(rec);
       setServerStatus((prev) =>
-        prev ? { ...prev, lastSyncedAt: payload.receivedAt || Date.now(), syncCount: prev.syncCount + 1 } : prev
+        prev ? { ...prev, lastSyncedAt: rec.at, syncCount: prev.syncCount + 1 } : prev
       );
     });
-  }, [open, desktopCapable, importBackupData]);
+  }, [open, desktopCapable, serverStatus?.running, hostMergedInfo]);
 
   // Generate QR SVG whenever activeUrl changes
   useEffect(() => {
@@ -198,8 +222,9 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
     return () => window.clearInterval(timer);
   }, [open, serverStatus]);
 
-  // Stop camera stream cleanly
+  // Stop camera stream cleanly & invalidate any in-flight getUserMedia or scan loop
   const stopCamera = () => {
+    cameraEpochRef.current += 1;
     if (scanLoopRef.current !== null) {
       window.clearTimeout(scanLoopRef.current);
       scanLoopRef.current = null;
@@ -217,7 +242,9 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    setCameraOpen(false);
+    if (mountedRef.current) {
+      setCameraOpen(false);
+    }
   };
 
   useEffect(() => {
@@ -310,6 +337,8 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
   };
 
   const handleStartCameraScan = async () => {
+    stopCamera();
+    const epoch = cameraEpochRef.current;
     setCameraError('');
     setClientError('');
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -321,11 +350,38 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
         video: { facingMode: { ideal: 'environment' } },
         audio: false,
       });
+
+      // Abort immediately if modal closed, mode changed, or user canceled while getUserMedia was pending
+      if (
+        !mountedRef.current ||
+        !openRef.current ||
+        modeRef.current !== 'client' ||
+        cameraEpochRef.current !== epoch
+      ) {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+
       mediaStreamRef.current = stream;
       setCameraOpen(true);
 
       // Wait a tick for <video> to mount
       window.setTimeout(async () => {
+        if (
+          !mountedRef.current ||
+          !openRef.current ||
+          modeRef.current !== 'client' ||
+          cameraEpochRef.current !== epoch
+        ) {
+          stopCamera();
+          return;
+        }
         const video = videoRef.current;
         if (!video || !mediaStreamRef.current) return;
         video.srcObject = stream;
@@ -352,7 +408,16 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
             : null;
 
         const scanTick = async () => {
-          if (!mediaStreamRef.current || !videoRef.current) return;
+          if (
+            !mountedRef.current ||
+            !openRef.current ||
+            modeRef.current !== 'client' ||
+            cameraEpochRef.current !== epoch ||
+            !mediaStreamRef.current ||
+            !videoRef.current
+          ) {
+            return;
+          }
           const v = videoRef.current;
           if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
             try {
@@ -374,6 +439,14 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
                   found = await decodeQrFromImageData(imgData.data, canvas.width, canvas.height);
                 }
               }
+              if (
+                !mountedRef.current ||
+                !openRef.current ||
+                modeRef.current !== 'client' ||
+                cameraEpochRef.current !== epoch
+              ) {
+                return;
+              }
               if (found) {
                 stopCamera();
                 setManualInput(found);
@@ -384,15 +457,24 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
               // keep scanning
             }
           }
-          scanLoopRef.current = window.setTimeout(() => {
-            void scanTick();
-          }, 260);
+          if (
+            mountedRef.current &&
+            openRef.current &&
+            modeRef.current === 'client' &&
+            cameraEpochRef.current === epoch
+          ) {
+            scanLoopRef.current = window.setTimeout(() => {
+              void scanTick();
+            }, 260);
+          }
         };
 
         void scanTick();
       }, 60);
     } catch {
-      setCameraError('未获得相机权限，可使用下方「拍照/选图识码」或直接粘贴同步链接。');
+      if (mountedRef.current) {
+        setCameraError('未获得相机权限，可使用下方「拍照/选图识码」或直接粘贴同步链接。');
+      }
       stopCamera();
     }
   };
@@ -434,13 +516,16 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
     }
   };
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, '--motion-modal-ms', 260);
+
+  if (!modalPresence.mounted) return null;
 
   const remainingMs = serverStatus?.expiresAt ? Math.max(0, serverStatus.expiresAt - nowTick) : 0;
 
   return createPortal(
     <div
       className="wl-modal-backdrop"
+      data-motion-state={modalPresence.state}
       role="dialog"
       aria-modal="true"
       aria-label="局域网 Wi-Fi 扫码同步"
@@ -494,6 +579,7 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
               className={`wl-seg-btn wl-lan-role-tab ${mode === 'host' ? 'active' : ''}`}
               onClick={() => setMode('host')}
             >
+              {mode === 'host' && <SpringPillBg layoutId="wl-seg-lan-role" />}
               <QrCode size={14} />
               <span>电脑端 · 生成同步码</span>
             </button>
@@ -504,6 +590,7 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
               className={`wl-seg-btn wl-lan-role-tab ${mode === 'client' ? 'active' : ''}`}
               onClick={() => setMode('client')}
             >
+              {mode === 'client' && <SpringPillBg layoutId="wl-seg-lan-role" />}
               <Smartphone size={14} />
               <span>手机端 · 扫码连接</span>
             </button>
@@ -536,13 +623,25 @@ export const LanSyncModal: React.FC<LanSyncModalProps> = ({ open, onClose }) => 
                       />
                       <span>双向同步外观主题与伴学偏好设置</span>
                     </label>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        cursor: serverStatus?.running ? 'not-allowed' : 'pointer',
+                        opacity: serverStatus?.running ? 0.68 : 1,
+                      }}
+                    >
                       <input
                         type="checkbox"
+                        disabled={Boolean(serverStatus?.running)}
                         checked={includeApiKeys}
                         onChange={(e) => setIncludeApiKeys(e.target.checked)}
                       />
-                      <span>同步 API 密钥（仅限受信家庭/个人 Wi-Fi，默认关闭）</span>
+                      <span>
+                        同步 API 密钥（仅限受信家庭/个人 Wi-Fi，默认关闭
+                        {serverStatus?.running ? ' · 同步口运行中已锁定，停止后可改' : ''}）
+                      </span>
                     </label>
                   </div>
 

@@ -1,5 +1,5 @@
 import { ProviderConfig, VisionProviderConfig } from '../types';
-import { isMobileNative } from '../platform';
+import { appFetch, isMobileNative } from '../platform';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -77,7 +77,7 @@ async function fetchWithTransientRetry(
   const signal = opts?.signal ?? init.signal ?? undefined;
   let lastRes: Response | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const res = await fetch(url, init);
+    const res = await appFetch(url, init);
     lastRes = res;
     if (!TRANSIENT_RETRY_STATUSES.has(res.status) || attempt === maxRetries) {
       return res;
@@ -130,6 +130,8 @@ function analyzeTrailingJsonState(text: string): { inString: boolean; braceDepth
   return { inString, braceDepth };
 }
 
+const NON_TRUNCATED_FINISH_REASONS = new Set(['stop', 'end_turn', 'content_filter']);
+
 function isLikelyTruncatedStream(
   accumulated: string,
   finishReason: string | null,
@@ -137,10 +139,11 @@ function isLikelyTruncatedStream(
 ): boolean {
   const trimmed = accumulated.trimEnd();
   if (!trimmed) return false;
-  if (finishReason === 'length') return true;
+  const normReason = finishReason ? finishReason.trim().toLowerCase() : null;
+  if (normReason === 'length' || normReason === 'max_tokens') return true;
   const jsonState = analyzeTrailingJsonState(trimmed);
   if (jsonState.inString || jsonState.braceDepth > 0) return true;
-  if (finishReason !== null && finishReason !== 'stop') return true;
+  if (normReason !== null && !NON_TRUNCATED_FINISH_REASONS.has(normReason)) return true;
   return false;
 }
 
@@ -230,6 +233,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
         throw new DOMException('已暂停本次讲解。', 'AbortError');
       }
       if (isMobileNative()) {
+        let capHttpError: Error | null = null;
         try {
           const { CapacitorHttp } = await import('@capacitor/core');
           const capRes = await CapacitorHttp.post({
@@ -246,11 +250,12 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
               return { text: merged, finishReason: 'stop', sawDone: true };
             }
           } else {
-            throw new Error(formatHttpError(capRes.status, JSON.stringify(capRes.data ?? '')));
+            capHttpError = new Error(formatHttpError(capRes.status, JSON.stringify(capRes.data ?? '')));
           }
         } catch (capErr) {
-          if (capErr instanceof Error && capErr.message.startsWith('API')) throw capErr;
+          if (capErr instanceof Error && /API|HTTP|4\d\d|5\d\d/.test(capErr.message)) throw capErr;
         }
+        if (capHttpError) throw capHttpError;
       }
       throw new Error(`无法连接到 API 服务器（${endpoint}），请检查网络或代理设置。`);
     }
@@ -267,7 +272,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
         choices?: { message?: { content?: string }; finish_reason?: string | null }[];
       };
       const full = json.choices?.[0]?.message?.content || '';
-      const merged = stitchStreamContinuation(baseAccumulated, full);
+      const merged = plainMarkdown ? `${baseAccumulated}${full}` : stitchStreamContinuation(baseAccumulated, full);
       onDelta?.(merged, full);
       return {
         text: merged,
@@ -303,7 +308,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
           if (wasThinking) onThinking?.(false);
           await reader.cancel().catch(() => {});
           return {
-            text: stitchStreamContinuation(baseAccumulated, passText),
+            text: plainMarkdown ? `${baseAccumulated}${passText}` : stitchStreamContinuation(baseAccumulated, passText),
             finishReason,
             sawDone: true,
           };
@@ -355,7 +360,7 @@ export async function streamChatCompletion(opts: StreamOptions): Promise<string>
   let finalText = first.text;
 
   const needsContinuation = plainMarkdown
-    ? first.finishReason === 'length'
+    ? (first.finishReason || '').trim().toLowerCase() === 'length'
     : isLikelyTruncatedStream(finalText, first.finishReason, first.sawDone);
 
   // Automatic seamless continuation when a stream stops mid-sentence or mid-JSON
@@ -464,12 +469,15 @@ export async function completeChatOnce(
   return json.choices?.[0]?.message?.content || '';
 }
 
+export const MAX_VISION_IMAGES_PER_REQUEST = 8;
+
 export async function recognizeImageWithVisionApi(
   vision: VisionProviderConfig,
   main: ProviderConfig,
   imageDataUrls: string[],
   signal?: AbortSignal
 ): Promise<string> {
+  if (!imageDataUrls.length) return '';
   const effectiveProvider = vision.sameAsMain
     ? {
         baseUrl: main.baseUrl,
@@ -484,32 +492,53 @@ export async function recognizeImageWithVisionApi(
         temperature: 0.1,
       };
 
-  const content: Array<
-    { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
-  > = [
-    {
-      type: 'text',
-      text: [
-        '请精准识别以下学习资料（试卷、练习题或笔记图片）的全部内容。',
-        '要求：',
-        '1. 忠实保留原题题号、题干、选项、图表文字与标注；',
-        '2. 所有数学/物理/化学公式统一使用标准 LaTeX 语法（行内用 $...$，独立公式用 $$...$$）；',
-        '3. 若题目含几何图、电路图、坐标图或受力图，请在题干下方用【附图描述：……】简洁准确描述图中的关键点、线、标注与数值；',
-        '4. 只输出识别出的清晰文本内容，不要解题、不要多余寒暄。',
-      ].join('\n'),
-    },
-    ...imageDataUrls.map((url) => ({
-      type: 'image_url' as const,
-      image_url: { url, detail: 'high' as const },
-    })),
-  ];
+  const recognizeBatch = async (batchUrls: string[], batchIndex: number, totalBatches: number): Promise<string> => {
+    signal?.throwIfAborted();
+    const content: Array<
+      { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
+    > = [
+      {
+        type: 'text',
+        text: [
+          totalBatches > 1
+            ? `请精准识别以下学习资料（第 ${batchIndex + 1}/${totalBatches} 批，共 ${batchUrls.length} 张图片）的全部内容。`
+            : '请精准识别以下学习资料（试卷、练习题或笔记图片）的全部内容。',
+          '要求：',
+          '1. 忠实保留原题题号、题干、选项、图表文字与标注；',
+          '2. 所有数学/物理/化学公式统一使用标准 LaTeX 语法（行内用 $...$，独立公式用 $$...$$）；',
+          '3. 若题目含几何图、电路图、坐标图或受力图，请在题干下方用【附图描述：……】简洁准确描述图中的关键点、线、标注与数值；',
+          '4. 只输出识别出的清晰文本内容，不要解题、不要多余寒暄。',
+        ].join('\n'),
+      },
+      ...batchUrls.map((url) => ({
+        type: 'image_url' as const,
+        image_url: { url, detail: 'high' as const },
+      })),
+    ];
 
-  return completeChatOnce({
-    provider: effectiveProvider,
-    messages: [{ role: 'user', content }],
-    signal,
-    maxTokens: 4096,
-  });
+    return completeChatOnce({
+      provider: effectiveProvider,
+      messages: [{ role: 'user', content }],
+      signal,
+      maxTokens: 4096,
+    });
+  };
+
+  if (imageDataUrls.length <= MAX_VISION_IMAGES_PER_REQUEST) {
+    return recognizeBatch(imageDataUrls, 0, 1);
+  }
+
+  const totalBatches = Math.ceil(imageDataUrls.length / MAX_VISION_IMAGES_PER_REQUEST);
+  const results: string[] = [];
+  for (let i = 0; i < totalBatches; i++) {
+    const slice = imageDataUrls.slice(
+      i * MAX_VISION_IMAGES_PER_REQUEST,
+      (i + 1) * MAX_VISION_IMAGES_PER_REQUEST
+    );
+    const chunkText = await recognizeBatch(slice, i, totalBatches);
+    if (chunkText.trim()) results.push(chunkText.trim());
+  }
+  return results.join('\n\n');
 }
 
 export async function testProviderConnection(

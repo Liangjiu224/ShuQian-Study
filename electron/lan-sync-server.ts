@@ -80,15 +80,26 @@ function timingSafeEquals(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function setCorsHeaders(res: http.ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+const ALLOWED_LAN_SYNC_ORIGIN_RE = /^(?:https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?|capacitor:\/\/localhost)$/i;
+
+function setCorsHeaders(req: http.IncomingMessage, res: http.ServerResponse): void {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin && ALLOWED_LAN_SYNC_ORIGIN_RE.test(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-ShuQian-Token');
   res.setHeader('Cache-Control', 'no-store');
 }
 
-function sendJson(res: http.ServerResponse, statusCode: number, body: Record<string, unknown>): void {
-  setCorsHeaders(res);
+function sendJson(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  statusCode: number,
+  body: Record<string, unknown>
+): void {
+  setCorsHeaders(req, res);
   res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
 }
@@ -183,6 +194,8 @@ export class LanSyncServer {
     if (!srv) return;
     await new Promise<void>((resolve) => {
       srv.close(() => resolve());
+      // Force-close idle keep-alive sockets so server restarts or quits never stall
+      (srv as http.Server & { closeAllConnections?: () => void }).closeAllConnections?.();
     });
   }
 
@@ -197,7 +210,7 @@ export class LanSyncServer {
 
   private handleRequest(req: http.IncomingMessage, res: http.ServerResponse, maxBodyBytes: number): void {
     if (req.method === 'OPTIONS') {
-      setCorsHeaders(res);
+      setCorsHeaders(req, res);
       res.writeHead(204);
       res.end();
       return;
@@ -207,27 +220,27 @@ export class LanSyncServer {
     try {
       urlObj = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
-      sendJson(res, 400, { ok: false, error: '无效请求地址' });
+      sendJson(req, res, 400, { ok: false, error: '无效请求地址' });
       return;
     }
 
     if (urlObj.pathname === '/ping' && req.method === 'GET') {
-      sendJson(res, 200, { ok: true, app: 'shuqian', version: this.appVersion });
+      sendJson(req, res, 200, { ok: true, app: 'shuqian', version: this.appVersion });
       return;
     }
 
     if (urlObj.pathname !== '/sync') {
-      sendJson(res, 404, { ok: false, error: 'Not Found' });
+      sendJson(req, res, 404, { ok: false, error: 'Not Found' });
       return;
     }
 
     if (!this.isAuthorized(req, urlObj)) {
-      sendJson(res, 403, { ok: false, error: '配对口令无效或已过期，请重新扫码。' });
+      sendJson(req, res, 403, { ok: false, error: '配对口令无效或已过期，请重新扫码。' });
       return;
     }
 
     if (req.method === 'GET') {
-      sendJson(res, 200, {
+      sendJson(req, res, 200, {
         ok: true,
         version: this.appVersion,
         backupJson: this.backupJson,
@@ -245,7 +258,7 @@ export class LanSyncServer {
         total += chunk.length;
         if (total > maxBodyBytes) {
           aborted = true;
-          sendJson(res, 413, { ok: false, error: '同步数据超过上限（48MB）' });
+          sendJson(req, res, 413, { ok: false, error: '同步数据超过上限（48MB）' });
           req.destroy();
           return;
         }
@@ -267,24 +280,24 @@ export class LanSyncServer {
           this.lastSyncedAt = Date.now();
           this.syncCount += 1;
           this.onPeerMerged?.(incomingBackupJson);
-          sendJson(res, 200, {
+          sendJson(req, res, 200, {
             ok: true,
             receivedAt: this.lastSyncedAt,
             syncCount: this.syncCount,
           });
         } catch {
-          sendJson(res, 400, { ok: false, error: '上传的同步数据格式损坏' });
+          sendJson(req, res, 400, { ok: false, error: '上传的同步数据格式损坏' });
         }
       });
 
       req.on('error', () => {
         if (!aborted) {
-          sendJson(res, 500, { ok: false, error: '读取同步数据失败' });
+          sendJson(req, res, 500, { ok: false, error: '读取同步数据失败' });
         }
       });
       return;
     }
 
-    sendJson(res, 405, { ok: false, error: 'Method Not Allowed' });
+    sendJson(req, res, 405, { ok: false, error: 'Method Not Allowed' });
   }
 }

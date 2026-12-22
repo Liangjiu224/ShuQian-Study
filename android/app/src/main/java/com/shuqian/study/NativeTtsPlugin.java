@@ -14,22 +14,28 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 @CapacitorPlugin(name = "NativeTts")
 public class NativeTtsPlugin extends Plugin {
-    private TextToSpeech tts;
+    private volatile TextToSpeech tts;
     private volatile boolean ready = false;
     private volatile boolean initFailed = false;
     private CountDownLatch initLatch = new CountDownLatch(1);
     private final Object callLock = new Object();
     private PluginCall activeCall;
-    private String activeUtteranceId;
+    private String activeUtterancePrefix;
+    private String activeFinalUtteranceId;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -38,6 +44,7 @@ public class NativeTtsPlugin extends Plugin {
     }
 
     private void ensureInitialized() {
+        CountDownLatch latch;
         synchronized (callLock) {
             if (tts != null && (ready || !initFailed)) {
                 return;
@@ -52,15 +59,29 @@ public class NativeTtsPlugin extends Plugin {
             ready = false;
             initFailed = false;
             initLatch = new CountDownLatch(1);
+            latch = initLatch;
         }
 
-        Runnable initTask = () -> {
-            TextToSpeech created = new TextToSpeech(getContext().getApplicationContext(), status -> {
+        final AtomicReference<TextToSpeech> createdRef = new AtomicReference<>();
+        final AtomicBoolean callbackDone = new AtomicBoolean(false);
+        final AtomicInteger callbackStatus = new AtomicInteger(TextToSpeech.ERROR);
+
+        Runnable finalizeInit = () -> {
+            TextToSpeech engine = createdRef.get();
+            if (!callbackDone.get() || engine == null) {
+                return;
+            }
+            int status = callbackStatus.get();
+            synchronized (callLock) {
+                if (tts != null && tts != engine) {
+                    return;
+                }
                 if (status == TextToSpeech.SUCCESS) {
+                    tts = engine;
                     ready = true;
                     initFailed = false;
                     try {
-                        tts.setAudioAttributes(
+                        engine.setAudioAttributes(
                             new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_MEDIA)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -68,14 +89,14 @@ public class NativeTtsPlugin extends Plugin {
                         );
                     } catch (Exception ignored) {
                     }
-                    tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                         @Override
                         public void onStart(String utteranceId) {
                         }
 
                         @Override
                         public void onDone(String utteranceId) {
-                            resolveMatchingCall(utteranceId, true, false);
+                            resolveMatchingFinalCall(utteranceId, true, false);
                         }
 
                         @Override
@@ -90,18 +111,26 @@ public class NativeTtsPlugin extends Plugin {
 
                         @Override
                         public void onStop(String utteranceId, boolean interrupted) {
-                            resolveMatchingCall(utteranceId, false, true);
+                            resolveMatchingStopCall(utteranceId);
                         }
                     });
                 } else {
+                    tts = null;
                     ready = false;
                     initFailed = true;
                 }
-                initLatch.countDown();
-            });
-            synchronized (callLock) {
-                tts = created;
             }
+            latch.countDown();
+        };
+
+        Runnable initTask = () -> {
+            TextToSpeech created = new TextToSpeech(getContext().getApplicationContext(), status -> {
+                callbackStatus.set(status);
+                callbackDone.set(true);
+                finalizeInit.run();
+            });
+            createdRef.set(created);
+            finalizeInit.run();
         };
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -111,13 +140,14 @@ public class NativeTtsPlugin extends Plugin {
         }
     }
 
-    private void resolveMatchingCall(String utteranceId, boolean ok, boolean stopped) {
+    private void resolveMatchingFinalCall(String utteranceId, boolean ok, boolean stopped) {
         PluginCall toResolve = null;
         synchronized (callLock) {
-            if (activeCall != null && utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+            if (activeCall != null && utteranceId != null && utteranceId.equals(activeFinalUtteranceId)) {
                 toResolve = activeCall;
                 activeCall = null;
-                activeUtteranceId = null;
+                activeUtterancePrefix = null;
+                activeFinalUtteranceId = null;
             }
         }
         if (toResolve != null) {
@@ -130,13 +160,42 @@ public class NativeTtsPlugin extends Plugin {
         }
     }
 
+    private void resolveMatchingStopCall(String utteranceId) {
+        PluginCall toResolve = null;
+        synchronized (callLock) {
+            if (
+                activeCall != null
+                    && utteranceId != null
+                    && activeUtterancePrefix != null
+                    && utteranceId.startsWith(activeUtterancePrefix)
+            ) {
+                toResolve = activeCall;
+                activeCall = null;
+                activeUtterancePrefix = null;
+                activeFinalUtteranceId = null;
+            }
+        }
+        if (toResolve != null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("stopped", true);
+            toResolve.resolve(res);
+        }
+    }
+
     private void rejectMatchingCall(String utteranceId, String message) {
         PluginCall toReject = null;
         synchronized (callLock) {
-            if (activeCall != null && utteranceId != null && utteranceId.equals(activeUtteranceId)) {
+            if (
+                activeCall != null
+                    && utteranceId != null
+                    && activeUtterancePrefix != null
+                    && utteranceId.startsWith(activeUtterancePrefix)
+            ) {
                 toReject = activeCall;
                 activeCall = null;
-                activeUtteranceId = null;
+                activeUtterancePrefix = null;
+                activeFinalUtteranceId = null;
             }
         }
         if (toReject != null) {
@@ -151,8 +210,35 @@ public class NativeTtsPlugin extends Plugin {
             canceled.put("stopped", true);
             activeCall.resolve(canceled);
             activeCall = null;
-            activeUtteranceId = null;
+            activeUtterancePrefix = null;
+            activeFinalUtteranceId = null;
         }
+    }
+
+    private List<String> splitTtsChunks(String text, int maxLen) {
+        List<String> chunks = new ArrayList<>();
+        if (text == null || text.isEmpty()) return chunks;
+        int len = text.length();
+        int cursor = 0;
+        while (cursor < len) {
+            int end = Math.min(len, cursor + maxLen);
+            if (end < len) {
+                int minCut = cursor + Math.max(1, maxLen / 2);
+                int cut = -1;
+                for (int i = end; i >= minCut; i--) {
+                    char ch = text.charAt(i - 1);
+                    if (ch == '。' || ch == '！' || ch == '？' || ch == '.' || ch == '!' || ch == '?' || ch == '\n' || ch == '；' || ch == ' ') {
+                        cut = i;
+                        break;
+                    }
+                }
+                if (cut > cursor) end = cut;
+            }
+            String part = text.substring(cursor, end).trim();
+            if (!part.isEmpty()) chunks.add(part);
+            cursor = end;
+        }
+        return chunks;
     }
 
     private boolean isLangSupported(int availability) {
@@ -216,17 +302,34 @@ public class NativeTtsPlugin extends Plugin {
             tts.setSpeechRate(rate);
             Bundle params = new Bundle();
             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
-            String utteranceId = "sq-" + UUID.randomUUID().toString();
+
+            int maxInputLen = Math.max(400, TextToSpeech.getMaxSpeechInputLength() - 100);
+            List<String> chunks = splitTtsChunks(text, maxInputLen);
+            if (chunks.isEmpty()) {
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                call.resolve(res);
+                return;
+            }
+
+            String sessionPrefix = "sq-" + UUID.randomUUID().toString() + "-";
+            String finalUtteranceId = sessionPrefix + (chunks.size() - 1);
 
             synchronized (callLock) {
                 cancelActiveCallLocked();
                 activeCall = call;
-                activeUtteranceId = utteranceId;
+                activeUtterancePrefix = sessionPrefix;
+                activeFinalUtteranceId = finalUtteranceId;
             }
 
-            int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
-            if (result != TextToSpeech.SUCCESS) {
-                rejectMatchingCall(utteranceId, "调用系统语音播放失败");
+            for (int i = 0; i < chunks.size(); i++) {
+                String uid = sessionPrefix + i;
+                int mode = (i == 0) ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
+                int result = tts.speak(chunks.get(i), mode, params, uid);
+                if (result != TextToSpeech.SUCCESS) {
+                    rejectMatchingCall(uid, "调用系统语音播放失败");
+                    break;
+                }
             }
         });
     }

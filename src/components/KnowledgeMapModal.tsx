@@ -1,23 +1,36 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { SpringPillBg } from './SpringPillBg';
 import {
   ArrowUpRight,
   BrainCircuit,
+  ChevronDown,
   Compass,
+  Loader2,
   Maximize2,
   Network,
+  RotateCcw,
+  Sparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from './ShuQianIcons';
+import { completeChatOnce } from '../core/ai/client';
 import { useBackLayer } from '../core/navigation/back-stack';
 import {
   buildGlobalKnowledgeGraph,
+  buildKnowledgeMapAiPrompt,
   computeGraphFitTransform,
+  computeInitialKnowledgeCamera,
   GraphCameraTransform,
+  KnowledgeGraphEdge,
   KnowledgeGraphNode,
+  KnowledgeLinkedRecord,
+  parseKnowledgeMapAiResponse,
 } from '../core/pedagogy/knowledge-map';
 import { useStore } from '../core/store/store';
+import { useAnimatedPresence } from './useAnimatedPresence';
+import type { KnowledgeMapAiCache } from '../core/types';
 
 export interface KnowledgeMapModalProps {
   open: boolean;
@@ -28,9 +41,22 @@ export interface KnowledgeMapModalProps {
 
 const MIN_SCALE = 0.14;
 const MAX_SCALE = 2.8;
+const DETAIL_LOD_SCALE = 0.48;
 
 function clampScale(s: number): number {
   return Math.max(MIN_SCALE, Math.min(MAX_SCALE, Number(s.toFixed(4))));
+}
+
+function buildCurvedBridgePath(a: KnowledgeGraphNode, b: KnowledgeGraphNode): string {
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const lift = Math.min(90, Math.max(24, len * 0.14));
+  const cx = mx - (dy / len) * lift;
+  const cy = my + (dx / len) * lift;
+  return `M ${a.x} ${a.y} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${b.x} ${b.y}`;
 }
 
 export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
@@ -39,18 +65,29 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
   onOpenExploreTopic,
   onOpenModels,
 }) => {
-  const { db } = useStore();
+  const { db, updateKnowledgeMapCache } = useStore();
   const [domainFilter, setDomainFilter] = useState<string>('ALL');
+  const [domainMenuOpen, setDomainMenuOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedRecordIdx, setSelectedRecordIdx] = useState(0);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [camera, setCamera] = useState<GraphCameraTransform>({ x: 0, y: 0, scale: 1 });
   const [isPanning, setIsPanning] = useState(false);
 
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotice, setAiNotice] = useState('');
+  const [undoSnapshot, setUndoSnapshot] = useState<{
+    hasSnapshot: boolean;
+    cache: KnowledgeMapAiCache | undefined;
+  }>({ hasSnapshot: false, cache: undefined });
+
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
 
-  // Pointer tracking for unified mouse (right-drag / blank left-drag / middle-drag) & touch (1-finger pan, 2-finger pinch)
+  // Pointer tracking for unified mouse & touch pan/pinch
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragModeRef = useRef<'none' | 'pan' | 'pinch'>('none');
   const dragMovedRef = useRef(false);
@@ -67,8 +104,11 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
   useBackLayer(open, onClose, 43);
 
   const graph = useMemo(
-    () => buildGlobalKnowledgeGraph(db.explorations || [], db.mentalModels || []),
-    [db.explorations, db.mentalModels]
+    () =>
+      buildGlobalKnowledgeGraph(db.explorations || [], db.mentalModels || [], {
+        aiCache: db.knowledgeMapCache,
+      }),
+    [db.explorations, db.mentalModels, db.knowledgeMapCache]
   );
 
   const visibleNodes = useMemo(() => {
@@ -99,7 +139,30 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
     visibleNodes[0] ||
     null;
 
-  const fitToViewport = useCallback(() => {
+  useEffect(() => {
+    setSelectedRecordIdx(0);
+  }, [activeNode?.id]);
+
+  const activeRecord: KnowledgeLinkedRecord | null = useMemo(() => {
+    if (!activeNode || !activeNode.records.length) return null;
+    return activeNode.records[selectedRecordIdx] || activeNode.records[0] || null;
+  }, [activeNode, selectedRecordIdx]);
+
+  const activeBridges = useMemo(() => {
+    if (!activeNode) return [] as Array<{ edge: KnowledgeGraphEdge; peer: KnowledgeGraphNode }>;
+    const list: Array<{ edge: KnowledgeGraphEdge; peer: KnowledgeGraphNode }> = [];
+    for (const e of visibleEdges) {
+      if (e.kind !== 'bridge') continue;
+      if (e.from === activeNode.id && nodeMap.has(e.to)) {
+        list.push({ edge: e, peer: nodeMap.get(e.to)! });
+      } else if (e.to === activeNode.id && nodeMap.has(e.from)) {
+        list.push({ edge: e, peer: nodeMap.get(e.from)! });
+      }
+    }
+    return list;
+  }, [activeNode, visibleEdges, nodeMap]);
+
+  const fitAllToViewport = useCallback(() => {
     const el = canvasWrapRef.current;
     if (!el || visibleNodes.length === 0) return;
     const rect = el.getBoundingClientRect();
@@ -108,15 +171,29 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
     setCamera(computeGraphFitTransform(visibleNodes, rect.width, rect.height, padding));
   }, [visibleNodes]);
 
-  // Auto-fit when modal opens, domain filter switches, or viewport resizes
+  const fitInitialCamera = useCallback(() => {
+    const el = canvasWrapRef.current;
+    if (!el || visibleNodes.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const padding = rect.width < 520 ? 32 : 52;
+    setCamera(
+      computeInitialKnowledgeCamera(graph, visibleNodes, rect.width, rect.height, domainFilter, padding)
+    );
+  }, [graph, visibleNodes, domainFilter]);
+
   useEffect(() => {
-    if (!open) return;
-    const raf = window.requestAnimationFrame(() => fitToViewport());
+    if (!open) {
+      aiAbortRef.current?.abort();
+      setDomainMenuOpen(false);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => fitInitialCamera());
     const el = canvasWrapRef.current;
     let ro: ResizeObserver | null = null;
     if (el && typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(() => {
-        fitToViewport();
+        fitInitialCamera();
       });
       ro.observe(el);
     }
@@ -124,9 +201,19 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
       window.cancelAnimationFrame(raf);
       ro?.disconnect();
     };
-  }, [open, fitToViewport]);
+  }, [open, fitInitialCamera]);
 
-  // Zoom around a viewport-local focal point (fx, fy)
+  useEffect(() => {
+    if (!domainMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDomainMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [domainMenuOpen]);
+
   const zoomAroundPoint = useCallback((nextScaleRaw: number, fx: number, fy: number) => {
     setCamera((prev) => {
       const nextScale = clampScale(nextScaleRaw);
@@ -151,7 +238,6 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
     [zoomAroundPoint]
   );
 
-  // Non-passive wheel listener for smooth cursor-centered desktop zoom
   useEffect(() => {
     if (!open) return;
     const el = canvasWrapRef.current;
@@ -161,7 +247,6 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
       const rect = el.getBoundingClientRect();
       const fx = e.clientX - rect.left;
       const fy = e.clientY - rect.top;
-      // Smooth exponential wheel zoom (supports both mouse wheel notches & trackpad pinch)
       const delta = Math.max(-180, Math.min(180, e.deltaY));
       const factor = Math.exp(-delta * 0.0018);
       zoomAroundPoint(cameraRef.current.scale * factor, fx, fy);
@@ -175,9 +260,6 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = canvasWrapRef.current;
     if (!el) return;
-
-    // Mouse: allow right-click (button 2) anywhere, middle-click (button 1) anywhere,
-    // or left-click (button 0) on blank canvas background to pan.
     if (e.pointerType === 'mouse') {
       const isNodeTarget = Boolean((e.target as HTMLElement | null)?.closest?.('.wl-kmap-node'));
       const canPan = e.button === 2 || e.button === 1 || (e.button === 0 && !isNodeTarget);
@@ -196,7 +278,6 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
       return;
     }
 
-    // Touch / Pen: support 1-finger pan and 2-finger pinch-to-zoom
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try {
       el.setPointerCapture(e.pointerId);
@@ -280,13 +361,77 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
     }
   };
 
-  if (!open || typeof document === 'undefined') return null;
+  const provider = db.settings.mainProvider;
+  const aiReady =
+    Boolean(provider.apiKey.trim()) ||
+    provider.baseUrl.includes('127.0.0.1') ||
+    provider.baseUrl.includes('localhost');
+
+  const handleSmartOrganize = async () => {
+    if (aiBusy) return;
+    if (!aiReady) {
+      setAiNotice('请先在「设置 → AI 模型与识题」配置模型后，即可一键整理跨领域关联。');
+      return;
+    }
+    const prevSnapshot = db.knowledgeMapCache ? structuredClone(db.knowledgeMapCache) : undefined;
+    aiAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    aiAbortRef.current = ctrl;
+    setAiBusy(true);
+    setAiNotice('');
+    try {
+      const raw = await completeChatOnce({
+        provider: { ...provider, temperature: 0.2 },
+        messages: buildKnowledgeMapAiPrompt(db.explorations || [], db.mentalModels || []),
+        jsonMode: true,
+        maxTokens: 1800,
+        signal: ctrl.signal,
+      });
+      ctrl.signal.throwIfAborted();
+      const nextCache = parseKnowledgeMapAiResponse(raw);
+      setUndoSnapshot({ hasSnapshot: true, cache: prevSnapshot });
+      updateKnowledgeMapCache(nextCache);
+      const countAssigned = Object.keys(nextCache.assignments).length;
+      const countBridges = nextCache.bridges.length;
+      setAiNotice(`已完成智能归类：校准 ${countAssigned} 项大域归属，织入 ${countBridges} 条跨界连桥。`);
+    } catch (err) {
+      if (!ctrl.signal.aborted && (err as Error)?.name !== 'AbortError') {
+        setAiNotice((err as Error).message || '智能归类整理失败，请稍后重试。');
+      }
+    } finally {
+      if (aiAbortRef.current === ctrl) {
+        aiAbortRef.current = null;
+        setAiBusy(false);
+      }
+    }
+  };
+
+  const handleUndoOrganize = () => {
+    if (!undoSnapshot.hasSnapshot) return;
+    updateKnowledgeMapCache(undoSnapshot.cache);
+    setUndoSnapshot({ hasSnapshot: false, cache: undefined });
+    setAiNotice('已恢复整理前的领域映射。');
+  };
+
+  const modalPresence = useAnimatedPresence(open, '--motion-modal-ms', 260);
+  const domainMenuPresence = useAnimatedPresence(domainMenuOpen, '--motion-popover-ms', 200);
+
+  if (!modalPresence.mounted || typeof document === 'undefined') return null;
 
   const focusId = hoverId || selectedId;
+  const showLeafLabels = camera.scale >= DETAIL_LOD_SCALE;
+  const domainLabelScaleComp =
+    camera.scale < DETAIL_LOD_SCALE
+      ? Math.min(1.55, Math.max(1, 0.56 / Math.max(0.2, camera.scale)))
+      : 1;
+
+  const inspectTopicId = activeRecord?.exploreTopicId || activeNode?.exploreTopicId;
+  const inspectIsModel = activeRecord ? activeRecord.nodeKind === 'model' : activeNode?.kind === 'model';
 
   return createPortal(
     <div
       className="wl-modal-backdrop"
+      data-motion-state={modalPresence.state}
       style={{ zIndex: 122 }}
       role="dialog"
       aria-modal="true"
@@ -298,50 +443,163 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Network size={18} color="var(--accent)" />
             <strong style={{ fontSize: 15.5 }}>全局知识地图</strong>
-            <span className="wl-mono-badge">
-              {graph.domains.length} 领域 · {db.explorations.length} 探索 · {db.mentalModels.length} 模型
+            <span className="wl-mono-badge wl-mono-num">
+              {graph.domains.length} 大域 · {db.explorations.length} 探索 · {db.mentalModels.length} 模型
             </span>
           </div>
-          <button type="button" className="wl-win-btn" onClick={onClose} aria-label="关闭知识地图">
-            <X size={16} />
-          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="wl-btn wl-btn-soft wl-btn-xs"
+              disabled={aiBusy || (db.explorations.length === 0 && db.mentalModels.length === 0)}
+              onClick={() => void handleSmartOrganize()}
+              title="用 AI 梳理碎片领域并发现跨学科关联"
+            >
+              {aiBusy ? <Loader2 size={13} className="wl-pulse" /> : <Sparkles size={13} />}
+              <span>{aiBusy ? '整理中…' : '智能归类整理'}</span>
+            </button>
+            {undoSnapshot.hasSnapshot && (
+              <button
+                type="button"
+                className="wl-btn wl-btn-ghost wl-btn-xs"
+                onClick={handleUndoOrganize}
+                title="撤销刚才的智能归类"
+              >
+                <RotateCcw size={13} />
+                <span>撤销</span>
+              </button>
+            )}
+            <button type="button" className="wl-win-btn" onClick={onClose} aria-label="关闭知识地图">
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="wl-modal-body wl-kmap-body">
-          <div className="wl-kmap-toolbar">
-            <div className="wl-kmap-filters" role="tablist" aria-label="按领域筛选">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={domainFilter === 'ALL'}
-                className={`wl-check-pill ${domainFilter === 'ALL' ? 'wl-btn-soft' : ''}`}
-                style={{ padding: '4px 10px', fontSize: '0.78rem', flexShrink: 0 }}
-                onClick={() => setDomainFilter('ALL')}
-              >
-                全部领域
-              </button>
-              {graph.domains.map((dom) => (
-                <button
-                  key={dom}
-                  type="button"
-                  role="tab"
-                  aria-selected={domainFilter === dom}
-                  className={`wl-check-pill ${domainFilter === dom ? 'wl-btn-soft' : ''}`}
-                  style={{ padding: '4px 10px', fontSize: '0.78rem', flexShrink: 0 }}
-                  onClick={() => setDomainFilter(dom)}
-                >
-                  {dom}
-                </button>
-              ))}
-            </div>
-
-            <div className="wl-kmap-zoom">
-              <span className="wl-kmap-gesture-hint wl-hide-mobile">滚轮缩放 · 右键拖拽</span>
-              <span className="wl-kmap-gesture-hint wl-show-mobile-inline">双指缩放 · 拖动浏览</span>
+          {aiNotice && (
+            <div className="wl-kmap-notice" role="status">
+              <span>{aiNotice}</span>
               <button
                 type="button"
                 className="wl-win-btn"
-                onClick={() => zoomAtCenter(1 / 1.22)}
+                style={{ width: 24, height: 24 }}
+                onClick={() => setAiNotice('')}
+                aria-label="关闭提示"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
+          <div className="wl-kmap-toolbar">
+            <div className="wl-kmap-domain-dropdown" ref={dropdownRef}>
+              <button
+                type="button"
+                className="wl-kmap-dropdown-trigger"
+                aria-expanded={domainMenuOpen}
+                aria-haspopup="listbox"
+                onClick={() => setDomainMenuOpen((v) => !v)}
+              >
+                <span>{domainFilter === 'ALL' ? `全部领域 (${graph.domains.length})` : domainFilter}</span>
+                <ChevronDown size={13} />
+              </button>
+              {domainMenuPresence.mounted && (
+                <div
+                  className="wl-kmap-dropdown-menu"
+                  data-motion-state={domainMenuPresence.state}
+                  role="listbox"
+                  aria-label="选择知识大域"
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={domainFilter === 'ALL'}
+                    className={`wl-kmap-dropdown-item ${domainFilter === 'ALL' ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setDomainFilter('ALL');
+                      setDomainMenuOpen(false);
+                    }}
+                  >
+                    <span>全部领域</span>
+                    <span className="wl-mono-num" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                      {db.explorations.length + db.mentalModels.length}
+                    </span>
+                  </button>
+                  {graph.clusters.map((c) => (
+                    <button
+                      key={c.domain}
+                      type="button"
+                      role="option"
+                      aria-selected={domainFilter === c.domain}
+                      className={`wl-kmap-dropdown-item ${domainFilter === c.domain ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setDomainFilter(c.domain);
+                        setDomainMenuOpen(false);
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <span
+                          className="wl-kmap-dom-dot"
+                          style={{ background: `var(--kmap-dom-${c.paletteIndex})` }}
+                        />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {c.domain}
+                        </span>
+                      </span>
+                      <span className="wl-mono-num" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>
+                        {c.itemCount}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="wl-kmap-filters-shell">
+              <div className="wl-kmap-filters" role="tablist" aria-label="按大域快捷筛选">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={domainFilter === 'ALL'}
+                  className={`wl-kmap-filter-pill ${domainFilter === 'ALL' ? 'is-active' : ''}`}
+                  onClick={() => setDomainFilter('ALL')}
+                >
+                  {domainFilter === 'ALL' && (
+                    <SpringPillBg layoutId="wl-kmap-domain-filter-bg" className="wl-kmap-filter-pill-bg" />
+                  )}
+                  <span>全部</span>
+                </button>
+                {graph.clusters.map((c) => (
+                  <button
+                    key={c.domain}
+                    type="button"
+                    role="tab"
+                    aria-selected={domainFilter === c.domain}
+                    className={`wl-kmap-filter-pill ${domainFilter === c.domain ? 'is-active' : ''}`}
+                    onClick={() => setDomainFilter(c.domain)}
+                  >
+                    {domainFilter === c.domain && (
+                      <SpringPillBg layoutId="wl-kmap-domain-filter-bg" className="wl-kmap-filter-pill-bg" />
+                    )}
+                    <span
+                      className="wl-kmap-dom-dot"
+                      style={{ background: `var(--kmap-dom-${c.paletteIndex})` }}
+                    />
+                    <span>{c.domain}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="wl-kmap-zoom">
+              <span className="wl-kmap-gesture-hint wl-hide-mobile">
+                {showLeafLabels ? '细节视图 · 滚轮缩放' : '星团概览 · 放大看词条'}
+              </span>
+              <span className="wl-kmap-gesture-hint wl-show-mobile-inline">双指缩放</span>
+              <button
+                type="button"
+                className="wl-win-btn"
+                onClick={() => zoomAtCenter(1 / 1.24)}
                 title="缩小"
                 aria-label="缩小图谱"
               >
@@ -353,7 +611,7 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
               <button
                 type="button"
                 className="wl-win-btn"
-                onClick={() => zoomAtCenter(1.22)}
+                onClick={() => zoomAtCenter(1.24)}
                 title="放大"
                 aria-label="放大图谱"
               >
@@ -362,8 +620,8 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
               <button
                 type="button"
                 className="wl-win-btn"
-                onClick={fitToViewport}
-                title="居中适配全图"
+                onClick={fitAllToViewport}
+                title="全览全部星团"
                 aria-label="适应画布"
               >
                 <Maximize2 size={13} />
@@ -391,28 +649,50 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                 aria-label="探索主题与思维模型知识图谱"
               >
                 <g transform={`translate(${camera.x.toFixed(1)}, ${camera.y.toFixed(1)}) scale(${camera.scale})`}>
-                  {/* Subtle domain cluster aura rings */}
-                  {visibleClusters.map((c) => (
-                    <circle
-                      key={`aura_${c.domain}`}
-                      cx={c.cx}
-                      cy={c.cy}
-                      r={c.radius}
-                      fill="var(--accent-soft)"
-                      fillOpacity={0.22}
-                      stroke="var(--rule-soft)"
-                      strokeWidth={1.1 / Math.max(0.55, camera.scale)}
-                      strokeDasharray="6 6"
-                      pointerEvents="none"
-                    />
-                  ))}
+                  {/* Domain Star Cluster Auras */}
+                  {visibleClusters.map((c) => {
+                    const domColor = `var(--kmap-dom-${c.paletteIndex})`;
+                    return (
+                      <circle
+                        key={`aura_${c.domain}`}
+                        cx={c.cx}
+                        cy={c.cy}
+                        r={c.radius}
+                        style={{
+                          fill: `color-mix(in srgb, ${domColor} 11%, transparent)`,
+                          stroke: `color-mix(in srgb, ${domColor} 38%, var(--rule))`,
+                        }}
+                        strokeWidth={1.3 / Math.max(0.5, camera.scale)}
+                        strokeDasharray="6 5"
+                        pointerEvents="none"
+                      />
+                    );
+                  })}
 
-                  {/* Edges */}
+                  {/* Cluster, Linked & Cross-Domain Bridge Edges */}
                   {visibleEdges.map((edge) => {
                     const a = nodeMap.get(edge.from);
                     const b = nodeMap.get(edge.to);
                     if (!a || !b) return null;
-                    const lit = focusId && (edge.from === focusId || edge.to === focusId);
+                    const lit = Boolean(focusId && (edge.from === focusId || edge.to === focusId));
+                    if (edge.kind === 'bridge') {
+                      return (
+                        <path
+                          key={edge.id}
+                          d={buildCurvedBridgePath(a, b)}
+                          fill="none"
+                          stroke={lit ? 'var(--accent)' : 'color-mix(in srgb, var(--accent) 72%, var(--rule-bold))'}
+                          strokeWidth={(lit ? 2.6 : 1.75) / Math.max(0.65, camera.scale)}
+                          strokeDasharray="6 4"
+                          opacity={focusId && !lit ? 0.45 : 0.88}
+                        />
+                      );
+                    }
+                    const strokeColor = lit
+                      ? `var(--kmap-dom-${a.paletteIndex})`
+                      : edge.kind === 'linked'
+                        ? 'var(--ok)'
+                        : `color-mix(in srgb, var(--kmap-dom-${a.paletteIndex}) 36%, var(--rule))`;
                     return (
                       <line
                         key={edge.id}
@@ -420,10 +700,10 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                         y1={a.y}
                         x2={b.x}
                         y2={b.y}
-                        stroke={lit ? 'var(--accent)' : edge.kind === 'linked' ? 'var(--ok)' : 'var(--rule)'}
-                        strokeWidth={lit ? 2.4 : edge.kind === 'linked' ? 1.5 : 1.4}
+                        stroke={strokeColor}
+                        strokeWidth={lit ? 2.3 : edge.kind === 'linked' ? 1.5 : 1.25}
                         strokeDasharray={edge.kind === 'linked' ? '5 4' : undefined}
-                        opacity={focusId && !lit ? 0.25 : 0.85}
+                        opacity={focusId && !lit ? 0.2 : edge.kind === 'cluster' ? 0.72 : 0.85}
                       />
                     );
                   })}
@@ -431,31 +711,44 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                   {/* Nodes */}
                   {visibleNodes.map((node) => {
                     const selected = activeNode?.id === node.id;
-                    const dimmed = Boolean(focusId && focusId !== node.id && !visibleEdges.some((e) => (e.from === focusId && e.to === node.id) || (e.to === focusId && e.from === node.id)));
+                    const connected =
+                      !focusId ||
+                      focusId === node.id ||
+                      visibleEdges.some(
+                        (e) =>
+                          (e.from === focusId && e.to === node.id) ||
+                          (e.to === focusId && e.from === node.id)
+                      );
+                    const domColor = `var(--kmap-dom-${node.paletteIndex})`;
                     const fill =
                       node.kind === 'domain'
-                        ? 'var(--accent-soft)'
-                        : node.kind === 'explore'
-                          ? 'var(--sheet)'
-                          : 'var(--ok-soft)';
-                    const stroke =
-                      selected
-                        ? 'var(--accent)'
-                        : node.kind === 'domain'
-                          ? 'var(--accent)'
-                          : node.kind === 'model'
-                            ? 'var(--ok)'
-                            : 'var(--rule-bold)';
-                    const maxChars = node.kind === 'domain' ? 8 : 9;
+                        ? `color-mix(in srgb, ${domColor} 22%, var(--sheet))`
+                        : node.kind === 'model'
+                          ? `color-mix(in srgb, var(--ok) 14%, var(--sheet))`
+                          : `color-mix(in srgb, ${domColor} 8%, var(--sheet))`;
+                    const stroke = selected
+                      ? 'var(--accent)'
+                      : node.kind === 'domain'
+                        ? domColor
+                        : node.kind === 'model'
+                          ? 'var(--ok)'
+                          : `color-mix(in srgb, ${domColor} 58%, var(--rule-bold))`;
+                    const maxChars = node.kind === 'domain' ? 7 : 9;
                     const shortLabel =
                       node.label.length > maxChars ? `${node.label.slice(0, maxChars)}…` : node.label;
+
+                    const leafLabelVisible =
+                      node.kind === 'domain' ||
+                      showLeafLabels ||
+                      hoverId === node.id ||
+                      selectedId === node.id;
 
                     return (
                       <g
                         key={node.id}
                         className="wl-kmap-node"
                         transform={`translate(${node.x}, ${node.y})`}
-                        opacity={dimmed ? 0.45 : 1}
+                        opacity={!connected ? 0.36 : 1}
                         onMouseEnter={() => setHoverId(node.id)}
                         onMouseLeave={() => setHoverId(null)}
                         onClick={(e) => {
@@ -468,18 +761,69 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                           r={node.radius + (selected ? 3.5 : 0)}
                           fill={fill}
                           stroke={stroke}
-                          strokeWidth={selected ? 2.8 : 1.65}
+                          strokeWidth={selected ? 2.8 : node.kind === 'domain' ? 2.1 : 1.65}
                         />
-                        <text
-                          y={node.kind === 'domain' ? 4 : node.radius + 17}
-                          textAnchor="middle"
-                          fontSize={node.kind === 'domain' ? 12.5 : 11.5}
-                          fontWeight={node.kind === 'domain' || selected ? 700 : 600}
-                          fill="var(--ink)"
-                          className="wl-kmap-label"
-                        >
-                          {shortLabel}
-                        </text>
+                        {node.kind === 'domain' && (
+                          <g transform={`scale(${domainLabelScaleComp.toFixed(3)})`}>
+                            <text
+                              y={-2}
+                              textAnchor="middle"
+                              fontSize={12.5}
+                              fontWeight={700}
+                              fill="var(--ink)"
+                              className="wl-kmap-label"
+                            >
+                              {shortLabel}
+                            </text>
+                            <text
+                              y={14}
+                              textAnchor="middle"
+                              fontSize={10.5}
+                              fontWeight={600}
+                              fill="var(--ink-2)"
+                              className="wl-kmap-label wl-mono-num"
+                            >
+                              {node.mergeCount} 项
+                            </text>
+                          </g>
+                        )}
+                        {node.kind !== 'domain' && (
+                          <text
+                            y={node.radius + 17}
+                            textAnchor="middle"
+                            fontSize={11.5}
+                            fontWeight={selected ? 700 : 600}
+                            fill="var(--ink)"
+                            className="wl-kmap-label"
+                            style={{ opacity: leafLabelVisible ? 1 : 0, transition: 'opacity 180ms ease' }}
+                          >
+                            {shortLabel}
+                          </text>
+                        )}
+                        {node.kind !== 'domain' && node.mergeCount > 1 && (
+                          <g transform={`translate(${Math.round(node.radius * 0.78)}, ${-Math.round(node.radius * 0.78)})`}>
+                            <rect
+                              x={-11}
+                              y={-8}
+                              width={22}
+                              height={16}
+                              rx={8}
+                              fill={domColor}
+                              stroke="var(--sheet)"
+                              strokeWidth={1.5}
+                            />
+                            <text
+                              y={3.5}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fontWeight={700}
+                              fill="#FFFFFF"
+                              className="wl-mono-num"
+                            >
+                              ×{node.mergeCount}
+                            </text>
+                          </g>
+                        )}
                       </g>
                     );
                   })}
@@ -490,27 +834,80 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
 
           {activeNode && (
             <div className="wl-kmap-inspector">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                  <span
+                    className="wl-kmap-dom-tag"
+                    style={{
+                      borderColor: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 45%, var(--rule))`,
+                      background: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 14%, var(--sheet))`,
+                      color: 'var(--ink)',
+                    }}
+                  >
+                    <span
+                      className="wl-kmap-dom-dot"
+                      style={{ background: `var(--kmap-dom-${activeNode.paletteIndex})` }}
+                    />
+                    <span>{activeNode.domain}</span>
+                  </span>
                   <span className={`wl-tag ${activeNode.kind === 'model' ? 'ok' : 'accent'}`}>
                     {activeNode.kind === 'domain'
-                      ? '知识领域'
+                      ? '知识大域'
                       : activeNode.kind === 'explore'
                         ? '自由探索'
                         : '思维模型'}
                   </span>
                   <strong style={{ fontSize: '0.96rem' }}>{activeNode.label}</strong>
+                  {activeNode.kind !== 'domain' && activeNode.mergeCount > 1 && (
+                    <span className="wl-mono-badge wl-mono-num">×{activeNode.mergeCount} 同名聚合</span>
+                  )}
                 </div>
-                <span style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>{activeNode.subtitle}</span>
+                <span style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
+                  {activeRecord ? activeRecord.subtitle : activeNode.subtitle}
+                </span>
+
+                {activeNode.records.length > 1 && (
+                  <div className="wl-kmap-record-pills" role="tablist" aria-label="同主题关联记录">
+                    {activeNode.records.map((rec, idx) => (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={idx === selectedRecordIdx}
+                        className={`wl-kmap-record-pill ${idx === selectedRecordIdx ? 'is-active' : ''}`}
+                        onClick={() => setSelectedRecordIdx(idx)}
+                      >
+                        <span>{rec.nodeKind === 'explore' ? '探索' : '模型'}</span>
+                        {rec.subTag && <span style={{ opacity: 0.78 }}>· {rec.subTag}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {activeBridges.length > 0 && (
+                  <div className="wl-kmap-bridge-line">
+                    <Sparkles size={12} color="var(--accent)" />
+                    <span>
+                      跨界关联：
+                      {activeBridges
+                        .slice(0, 2)
+                        .map(({ edge, peer }) =>
+                          edge.reason ? `${peer.label}（${edge.reason}）` : `${peer.label}（${peer.domain}）`
+                        )
+                        .join(' · ')}
+                    </span>
+                  </div>
+                )}
               </div>
+
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                {activeNode.exploreTopicId && (
+                {inspectTopicId && (
                   <button
                     type="button"
                     className="wl-btn wl-btn-primary wl-btn-sm"
                     onClick={() => {
                       onClose();
-                      onOpenExploreTopic(activeNode.exploreTopicId!);
+                      onOpenExploreTopic(inspectTopicId);
                     }}
                   >
                     <Compass size={14} />
@@ -518,7 +915,7 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                     <ArrowUpRight size={13} />
                   </button>
                 )}
-                {activeNode.kind === 'model' && !activeNode.exploreTopicId && onOpenModels && (
+                {inspectIsModel && !inspectTopicId && onOpenModels && (
                   <button
                     type="button"
                     className="wl-btn wl-btn-soft wl-btn-sm"

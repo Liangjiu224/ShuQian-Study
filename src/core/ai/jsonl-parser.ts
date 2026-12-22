@@ -84,6 +84,50 @@ function stripLeakedProtocolWrapper(s: string): string {
   return out;
 }
 
+const UNESCAPED_LATEX_AFTER_BACKSLASH_RE =
+  /^(?:f[a-zA-Z]|b[a-zA-Z]|t(?:imes|heta|ext|au|an|ilde|riangle|herefore|op\b|o(?![a-zA-Z]))|n(?:eq(?![a-zA-Z])|abla\b|u\b|eg\b|otin\b|atural\b|ewline\b)|r(?:ightarrow|ight\b|ho\b|angle\b|ceil\b|floor\b|m(?:\b|\{)))/;
+
+/**
+ * Doubles single backslashes before common LaTeX commands (`\frac`, `\times`, `\beta`, `\theta`, `\neq`, `\rightarrow`, etc.)
+ * inside JSON string literals BEFORE `JSON.parse` can silently convert them into control characters (`\f`, `\t`, `\b`, `\n`, `\r`).
+ */
+export function repairUnescapedLatexInJsonStrings(raw: string): string {
+  if (!raw || !raw.includes('\\')) return raw;
+  let out = '';
+  let inStr = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (!inStr) {
+      if (ch === '"') inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = false;
+      out += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[i + 1];
+      if (next === '\\') {
+        out += '\\\\';
+        i++;
+        continue;
+      }
+      if (UNESCAPED_LATEX_AFTER_BACKSLASH_RE.test(raw.slice(i + 1, i + 16))) {
+        out += '\\\\' + next;
+        i++;
+        continue;
+      }
+      out += ch + next;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function repairMalformedJsonEscapes(raw: string): string {
   let out = '';
   let inStr = false;
@@ -101,7 +145,17 @@ function repairMalformedJsonEscapes(raw: string): string {
     }
     if (ch === '\\' && i + 1 < raw.length) {
       const next = raw[i + 1];
-      if (next === '"' || next === '\\' || next === '/' || next === 'n' || next === 'r') {
+      if (next === '\\') {
+        out += '\\\\';
+        i++;
+        continue;
+      }
+      if (UNESCAPED_LATEX_AFTER_BACKSLASH_RE.test(raw.slice(i + 1, i + 16))) {
+        out += '\\\\' + next;
+        i++;
+        continue;
+      }
+      if (next === '"' || next === '/' || next === 'n' || next === 'r') {
         out += ch + next;
         i++;
         continue;
@@ -156,10 +210,13 @@ function repairSvgQuotesInRaw(text: string): string {
   while ((match = keyRe.exec(text)) !== null) {
     const valStart = match.index + match[0].length;
     const tail = text.slice(valStart);
+    // Bound search within the current JSON object/block so an unclosed <svg> never swallows subsequent blocks
+    const nextProtoIdx = tail.search(/\r?\n(?=\s*\{\s*"t"\s*:)/);
+    const boundedTail = nextProtoIdx !== -1 ? tail.slice(0, nextProtoIdx) : tail;
 
-    // 1. Prefer explicit `</svg>` followed by closing quote + separator/EOL
+    // 1. Prefer explicit `</svg>` followed by closing quote + separator/EOL within this object
     const closeSvgRe = /<\/svg>\s*(?:\\?"|")(?=\s*(?:[,}\r\n{]|$))/i;
-    const closeSvgMatch = closeSvgRe.exec(tail);
+    const closeSvgMatch = closeSvgRe.exec(boundedTail);
 
     let innerEnd = -1;
     let totalConsumed = 0;
@@ -169,28 +226,25 @@ function repairSvgQuotesInRaw(text: string): string {
       innerEnd = closeSvgMatch.index + closeSvgMatch[0].search(/\s*(?:\\?"|")$/);
       totalConsumed = closeSvgMatch.index + closeSvgMatch[0].length;
     } else {
-      // 2. Model omitted `</svg>` before `"}` or `,"title"|"alt"|"steps"|"kind"`: locate real property end
+      // 2. Model omitted `</svg>` before `"}` or `,"title"|"alt"|"steps"|"kind"`: locate property end inside boundedTail
       const propEndRe =
         /(?:\\?"|")(?=\s*(?:\}(?=\s*(?:\r?\n|$|\{\s*"t"\s*:))|,\s*"(?:steps|title|alt|kind|t|bottom|rows|items|read|parts|tex|options|prompt|multi|summary|quote|md)"\s*:))/;
-      const propEndMatch = propEndRe.exec(tail);
+      const propEndMatch = propEndRe.exec(boundedTail);
       if (propEndMatch) {
         innerEnd = propEndMatch.index;
         totalConsumed = propEndMatch.index + propEndMatch[0].length;
         needsClosingSvg = true;
-      } else {
+      } else if (nextProtoIdx !== -1) {
         // 3. Truncated line before next `{"t":` block
-        const nextProtoMatch = /\r?\n(?=\s*\{\s*"t"\s*:)/.exec(tail);
-        if (nextProtoMatch) {
-          innerEnd = nextProtoMatch.index;
-          totalConsumed = nextProtoMatch.index;
-          needsClosingSvg = true;
-        }
+        innerEnd = nextProtoIdx;
+        totalConsumed = nextProtoIdx;
+        needsClosingSvg = true;
       }
     }
 
     if (innerEnd === -1) continue;
 
-    let rawSvgInner = tail.slice(0, innerEnd);
+    let rawSvgInner = boundedTail.slice(0, innerEnd);
     const hasBareQuotes = /(?:^|[^\\])"/.test(rawSvgInner);
     let fixedSvgInner = rawSvgInner;
     if (hasBareQuotes || needsClosingSvg) {
@@ -415,14 +469,15 @@ function tryParseJsonBlock(candidate: string, allowCloseTruncated = true): Teach
     return isValidBlock(parsed) ? parsed : null;
   };
 
+  const latexSafe = repairUnescapedLatexInJsonStrings(candidate);
   try {
-    const res = tryLoad(candidate);
+    const res = tryLoad(latexSafe);
     if (res) return res;
   } catch {
     // Continue to repair passes
   }
 
-  const normalized = preNormalizeProtocolText(candidate);
+  const normalized = preNormalizeProtocolText(latexSafe);
   try {
     const repaired = repairMalformedJsonEscapes(normalized);
     const res = tryLoad(repaired);
@@ -478,12 +533,13 @@ export function sanitizeNoteHighlightMarkers(md: string): string {
       .replace(/={3,}([^\n=](?:[^\n]*?[^\n=])?)={2,}/g, '==$1==')
       .replace(/={2,}([^\n=](?:[^\n]*?[^\n=])?)={3,}/g, '==$1==');
 
-    // 3. Repair asymmetric single-'=' typos on paired highlights
+    // 3. Repair asymmetric single-'=' typos on paired highlights without touching `==F = ma==`
+    // (only match `==word=` where `=` has non-space left operand and space/punct right boundary, and vice versa)
     s = s
-      .replace(/==([^=\n]{1,48}?)=(?!=)(?=[\s，。、；：！？）》」】,.!?;:)\]]|$)/g, '==$1==')
-      .replace(/(^|[\s，。、；：！？（《「【(\[])=([^=\s\n][^=\n]{0,47}?)==(?!=)/g, '$1==$2==');
+      .replace(/==([^=\n]{0,47}?[^\s=\n])=(?!=)(?=[\s，。、；：！？）》」】,.!?;:)\]]|$)/g, '==$1==')
+      .replace(/(^|[\s，。、；：！？（《「【(\[])=(?!=)([^\s=\n][^=\n]{0,47}?)==(?!=)/g, '$1==$2==');
 
-    // 4. Protect valid `==...==` highlights so inner '=' inside formulas (e.g. `==F=ma==`) stays safe
+    // 4. Protect complete valid `==...==` highlights so inner '=' inside formulas (e.g. `==F = ma==`) stays safe
     const hlSpans: string[] = [];
     s = s.replace(/==([^\n=](?:[^\n]*?[^\n=])?)==/g, (whole) => {
       const idx = hlSpans.length;
@@ -535,13 +591,28 @@ function cleanLeakedBracketTags(md: string): string {
   return sanitizeNoteHighlightMarkers(cleaned);
 }
 
-/** Strips accidental spoiler formatting (`==`, `!!`, `::color[...]`, `**bold**`) inside check prompts/options while preserving math and furigana. */
+/** Strips accidental spoiler formatting (`==`, `!!`, `::color[...]`, `**bold**`) inside check prompts/options while preserving code and math. */
 export function stripCheckSpoilerFormatting(s: string): string {
-  return s
+  if (!s) return s;
+  const masks: string[] = [];
+  const mask = (raw: string) => {
+    const idx = masks.length;
+    masks.push(raw);
+    return `\uE004S${idx}\uE005`;
+  };
+  let work = s
+    .replace(/```[\s\S]*?```/g, mask)
+    .replace(/`[^`\n]+`/g, mask)
+    .replace(/\$\$[\s\S]*?\$\$/g, mask)
+    .replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/g, mask);
+
+  work = work
     .replace(/::(?:red|yellow|green|blue)\[([^\n\]]+)\](?:::)?/g, '$1')
     .replace(/==([^\n=](?:[^\n]*?[^\n=])?)==/g, '$1')
     .replace(/!!([^\n!](?:[^\n]*?[^\n!])?)!!/g, '$1')
     .replace(/\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*/g, '$1');
+
+  return masks.length ? work.replace(/\uE004S(\d+)\uE005/g, (_m, i) => masks[Number(i)] || '') : work;
 }
 
 function normalizeBlock(block: TeachingBlock): TeachingBlock {
@@ -753,13 +824,14 @@ export function parseTeachingOutput(raw: string, isStreaming = false): TeachingB
   const withoutThink = stripThinkTags(raw);
   if (!withoutThink) return [];
 
-  // Strip fenced wrappers like ```jsonl ... ```
-  const unfenced = preNormalizeProtocolText(
-    withoutThink
-      .replace(/^```(?:jsonl?|ndjson)?\s*\r?\n/gim, '')
-      .replace(/\r?\n```\s*$/gim, '')
-      .trim()
-  );
+  // Strip ONLY a wrapping outer ```jsonl / ```json / ``` fence when its body starts with `{` protocol JSON,
+  // never touching internal Markdown code fences inside pure Markdown replies.
+  let core = withoutThink.trim();
+  const outerFenceMatch = core.match(/^```(?:jsonl?|ndjson)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i);
+  if (outerFenceMatch && /^\s*\{/.test(outerFenceMatch[1])) {
+    core = outerFenceMatch[1].trim();
+  }
+  const unfenced = preNormalizeProtocolText(core);
 
   if (!unfenced) return [];
 
@@ -771,11 +843,12 @@ export function parseTeachingOutput(raw: string, isStreaming = false): TeachingB
   let braceDepth = 0;
   let inString = false;
   let escapeNext = false;
+  let inMarkdownFence = false;
 
   const flushPlain = () => {
     const joined = plainLines.join('\n').trim();
     plainLines.length = 0;
-    if (joined && !/^```/.test(joined)) {
+    if (joined && !/^```(?:jsonl?|ndjson)?\s*$/i.test(joined)) {
       blocks.push({ t: 'text', md: joined });
     }
   };
@@ -824,6 +897,28 @@ export function parseTeachingOutput(raw: string, isStreaming = false): TeachingB
       resetJsonState();
     }
 
+    if (!jsonBuffer) {
+      if (/^\s*```/.test(trimmed)) {
+        // Skip bare ```jsonl / ``` wrapper markers around JSONL protocol lines when not inside a code block
+        if (!inMarkdownFence && /^```(?:jsonl?|ndjson)?\s*$/i.test(trimmed)) {
+          const nextNonEmpty = lines.slice(i + 1).find((l) => l.trim().length > 0)?.trim() || '';
+          if (isProtocolCandidate(nextNonEmpty)) {
+            continue;
+          }
+          if (/^```\s*$/.test(trimmed) && blocks.length > 0 && plainLines.length === 0) {
+            continue;
+          }
+        }
+        inMarkdownFence = !inMarkdownFence;
+        plainLines.push(line);
+        continue;
+      }
+      if (inMarkdownFence) {
+        plainLines.push(line);
+        continue;
+      }
+    }
+
     // Fast path: standalone single-line complete JSON object with nothing trailing on the line
     if (!jsonBuffer && /^\{\s*"/.test(trimmed) && !/\}\s*\{/.test(trimmed)) {
       const parsedBlock = tryParseJsonBlock(trimmed, !isStreaming);
@@ -835,8 +930,15 @@ export function parseTeachingOutput(raw: string, isStreaming = false): TeachingB
     }
 
     // Character-by-character scanner: supports multiple JSON objects on one line (e.g. `{...} {...}`)
-    // as well as inline prose mixed before/after protocol JSON objects.
+    // as well as inline prose mixed before/after protocol JSON objects, without splitting non-JSON `{...}` like $\frac{1}{2}$.
     let pos = 0;
+    let linePlain = '';
+    const flushLinePlain = () => {
+      if (linePlain.trim()) {
+        plainLines.push(stripLeakedProtocolWrapper(linePlain.trim()));
+      }
+      linePlain = '';
+    };
     if (jsonBuffer) {
       jsonBuffer += '\n';
     }
@@ -844,22 +946,24 @@ export function parseTeachingOutput(raw: string, isStreaming = false): TeachingB
       if (!jsonBuffer) {
         const nextBrace = line.indexOf('{', pos);
         if (nextBrace === -1) {
-          const rest = line.slice(pos).trim();
-          if (rest) plainLines.push(stripLeakedProtocolWrapper(rest));
+          linePlain += line.slice(pos);
+          flushLinePlain();
           break;
         }
         const sliceFromBrace = line.slice(nextBrace);
-        // Only start JSON capture on actual JSON-looking `{ "key":` or standalone pretty-printed `{`
-        if (!/^\{\s*(?:"|$)/.test(sliceFromBrace)) {
-          const prefixAndBrace = line.slice(pos, nextBrace + 1);
-          plainLines.push(prefixAndBrace);
+        // Only start JSON capture on actual protocol objects or standalone pretty-printed `{`
+        const looksLikeJsonStart =
+          isProtocolCandidate(sliceFromBrace) ||
+          (trimmed === '{' && /^\{\s*$/.test(sliceFromBrace)) ||
+          (/^\{\s*"t"\s*:\s*$/.test(sliceFromBrace));
+        if (!looksLikeJsonStart) {
+          linePlain += line.slice(pos, nextBrace + 1);
           pos = nextBrace + 1;
+          if (pos >= line.length) flushLinePlain();
           continue;
         }
-        const beforeText = line.slice(pos, nextBrace).trim();
-        if (beforeText) {
-          plainLines.push(stripLeakedProtocolWrapper(beforeText));
-        }
+        linePlain += line.slice(pos, nextBrace);
+        flushLinePlain();
         pos = nextBrace;
         braceDepth = 0;
         inString = false;

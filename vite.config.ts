@@ -11,7 +11,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version || '3.2.0'),
+    __APP_VERSION__: JSON.stringify(pkg.version || '3.3.2'),
   },
   resolve: {
     alias: {

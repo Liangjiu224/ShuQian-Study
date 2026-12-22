@@ -1,5 +1,7 @@
 export interface PreParsedQuestion {
   num: number;
+  sectionIndex?: number;
+  globalIndex?: number;
   indexLabel: string;
   sectionTitle: string;
   questionType: string;
@@ -186,19 +188,73 @@ function splitStemAndOptions(block: string): { stem: string; options: string[] }
  * - Strips blank answer sheets (答题卡) so bare number grids aren't parsed as questions
  * - Cleanly splits numbered questions and their A/B/C/D options
  */
-export function parseStructuredExam(rawInput: string): ParsedExamStructure {
-  const normalized = normalizePdfText(rawInput);
+/**
+ * Parses a reference answer section while preserving per-section answer maps when
+ * question numbers reset across major exam sections (e.g. "一、单选 1..10" + "二、判断 1..5").
+ */
+function parseSectionedAnswerKeys(sectionText: string): {
+  flat: Record<number, string>;
+  bySection: Map<number, Record<number, string>>;
+} {
+  const flat: Record<number, string> = {};
+  const bySection = new Map<number, Record<number, string>>();
+  if (!sectionText.trim()) return { flat, bySection };
 
-  // 1. Separate Reference Answer section if present (usually near the end)
+  const lines = sectionText.split('\n');
+  const secHeadingRe = /^\s*[一二三四五六七八九十]+[、.．]\s*(.+)$/;
+  let secIdx = 0;
+  let seenHeading = false;
+  let bucket: string[] = [];
+
+  const flushBucket = () => {
+    const chunk = bucket.join('\n').trim();
+    bucket = [];
+    if (!chunk) return;
+    const secMap = parseAnswerKeySection(chunk);
+    const prev = bySection.get(secIdx) || {};
+    bySection.set(secIdx, { ...prev, ...secMap });
+    for (const [kStr, val] of Object.entries(secMap)) {
+      const k = Number(kStr);
+      if (flat[k] === undefined) flat[k] = val;
+    }
+  };
+
+  for (const line of lines) {
+    if (secHeadingRe.test(line)) {
+      if (seenHeading || bucket.some((b) => b.trim().length > 0)) {
+        flushBucket();
+        if (seenHeading) secIdx++;
+      }
+      seenHeading = true;
+      continue;
+    }
+    bucket.push(line);
+  }
+  flushBucket();
+
+  if (Object.keys(flat).length === 0) {
+    const whole = parseAnswerKeySection(sectionText);
+    return { flat: whole, bySection };
+  }
+  return { flat, bySection };
+}
+
+function parseSingleExamSegment(rawSegment: string): ParsedExamStructure {
+  const normalized = normalizePdfText(rawSegment);
+
+  // 1. Separate Reference Answer section if present (usually near the end of this file)
   const answerHeadingRe = /(?:^|\n)\s*(?:[一二三四五六七八九十]+[、.．]\s*)?(?:参考答案|标准答案|试题答案|答案与解析|参考答案及解析)(?=$|\s|[：:（(【\[])[^\n]*/;
   const ansMatch = normalized.match(answerHeadingRe);
   let bodyPart = normalized;
   let answerMap: Record<number, string> = {};
+  let answerBySection = new Map<number, Record<number, string>>();
 
   if (ansMatch && ansMatch.index !== undefined && ansMatch.index > normalized.length * 0.35) {
     bodyPart = normalized.slice(0, ansMatch.index).trim();
     const ansText = normalized.slice(ansMatch.index + ansMatch[0].length);
-    answerMap = parseAnswerKeySection(ansText);
+    const parsedKeys = parseSectionedAnswerKeys(ansText);
+    answerMap = parsedKeys.flat;
+    answerBySection = parsedKeys.bySection;
   }
 
   // 2. Strip blank answer-sheet section ("二、答题卡" + bare number tables)
@@ -232,17 +288,23 @@ export function parseStructuredExam(rawInput: string): ParsedExamStructure {
   const questionStartRe = /^(\d{1,3})[.、)）]\s*(.+)$/;
 
   let currentSection = '';
-  const rawQuestions: Array<{ num: number; sectionTitle: string; lines: string[] }> = [];
-  let activeQ: { num: number; sectionTitle: string; lines: string[] } | null = null;
+  let currentSectionIndex = 0;
+  let seenSectionHeading = false;
+  const rawQuestions: Array<{ num: number; sectionIndex: number; sectionTitle: string; lines: string[] }> = [];
+  let activeQ: { num: number; sectionIndex: number; sectionTitle: string; lines: string[] } | null = null;
 
   for (const line of cleanLines) {
-    // Ignore exam header metadata lines before question 1
+    // Ignore exam header metadata lines before first question
     if (!activeQ && /^(?:姓名|班级|学号|得分|考试时间|说明|注意事项)[：:]/.test(line)) {
       continue;
     }
 
     const secMatch = line.match(sectionHeadingRe);
     if (secMatch && !/^A[.、]/.test(line)) {
+      if (seenSectionHeading || rawQuestions.length > 0) {
+        currentSectionIndex++;
+      }
+      seenSectionHeading = true;
       currentSection = secMatch[1].trim();
       continue;
     }
@@ -251,16 +313,18 @@ export function parseStructuredExam(rawInput: string): ParsedExamStructure {
     if (qMatch) {
       const num = Number(qMatch[1]);
       const rest = qMatch[2].trim();
-      // Guard against numbered sub-items or bare answer grid numbers
-      const expectedNext: number = activeQ ? activeQ.num + 1 : 1;
-      const looksSequential =
-        num === expectedNext ||
-        num === 1 ||
-        (activeQ && num > activeQ.num && num <= activeQ.num + 5);
+      // Allow cropped/partial pages starting at any reasonable question number (1..200)
+      // while guarding sequential order or section resets once inside a section.
+      const looksSequential = !activeQ
+        ? num >= 1 && num <= 200
+        : num === activeQ.num + 1 ||
+          num === 1 ||
+          (num > activeQ.num && num <= activeQ.num + 5);
 
       if (looksSequential && rest.length >= 2) {
         activeQ = {
           num,
+          sectionIndex: currentSectionIndex,
           sectionTitle: currentSection,
           lines: [rest],
         };
@@ -274,17 +338,33 @@ export function parseStructuredExam(rawInput: string): ParsedExamStructure {
     }
   }
 
+  // Detect whether question numbering resets across sections (duplicate numbers exist)
+  const seenNums = new Set<number>();
+  let hasNumberReset = false;
+  for (const rq of rawQuestions) {
+    if (seenNums.has(rq.num)) {
+      hasNumberReset = true;
+      break;
+    }
+    seenNums.add(rq.num);
+  }
+
   const questions: PreParsedQuestion[] = rawQuestions.map((rq, idx) => {
     const joined = rq.lines.join('\n').trim();
     const { stem, options } = splitStemAndOptions(joined);
+    const num = rq.num || idx + 1;
+    const secAns = answerBySection.get(rq.sectionIndex)?.[num];
+    const refAns = secAns ?? (hasNumberReset && rq.sectionIndex > 0 ? undefined : answerMap[num]);
     return {
-      num: rq.num || idx + 1,
-      indexLabel: `第 ${rq.num || idx + 1} 题`,
+      num,
+      sectionIndex: rq.sectionIndex,
+      globalIndex: idx + 1,
+      indexLabel: `第 ${num} 题`,
       sectionTitle: rq.sectionTitle,
       questionType: inferQuestionTypeFromSection(rq.sectionTitle, options.length > 0),
       stem,
       options,
-      referenceAnswer: answerMap[rq.num],
+      referenceAnswer: refAns,
     };
   });
 
@@ -300,4 +380,62 @@ export function parseStructuredExam(rawInput: string): ParsedExamStructure {
     answerMap,
     isStructuredExam,
   };
+}
+
+/**
+ * Structurally pre-parses exam papers locally:
+ * - Splits multi-file upload banners independently so one file's answer key never truncates the next
+ * - Normalizes CJK spacing & strips page headers/footers
+ * - Detects and extracts sectioned/flat answer keys (参考答案 / 标准答案)
+ * - Strips blank answer sheets (答题卡)
+ * - Cleanly splits numbered questions (including partial cropped pages) and options
+ */
+export function parseStructuredExam(rawInput: string): ParsedExamStructure {
+  const bannerRe = /(?:^|\n)={5,}\s*(?:文件\s*\d+：[^\n]*|图片资料[^\n]*)\s*={5,}(?=\n|$)/g;
+  const matches = [...rawInput.matchAll(bannerRe)];
+  if (matches.length >= 2) {
+    const segments: string[] = [];
+    for (let i = 0; i < matches.length; i++) {
+      const start = (matches[i].index ?? 0) + matches[i][0].length;
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? rawInput.length) : rawInput.length;
+      const body = rawInput.slice(start, end).trim();
+      if (body) segments.push(body);
+    }
+    if (segments.length >= 2) {
+      const parsedParts = segments.map((seg) => parseSingleExamSegment(seg));
+      const allQuestions: PreParsedQuestion[] = [];
+      const mergedAnswerMap: Record<number, string> = {};
+      const bodyParts: string[] = [];
+      let detectedTitle: string | undefined;
+
+      for (const part of parsedParts) {
+        if (!detectedTitle && part.detectedTitle) detectedTitle = part.detectedTitle;
+        if (part.bodyText) bodyParts.push(part.bodyText);
+        for (const [kStr, v] of Object.entries(part.answerMap)) {
+          const k = Number(kStr);
+          if (mergedAnswerMap[k] === undefined) mergedAnswerMap[k] = v;
+        }
+        for (const q of part.questions) {
+          allQuestions.push({
+            ...q,
+            globalIndex: allQuestions.length + 1,
+          });
+        }
+      }
+
+      const isStructuredExam =
+        allQuestions.length >= 6 &&
+        allQuestions.filter((q) => q.stem.length >= 4).length >= Math.floor(allQuestions.length * 0.85);
+
+      return {
+        detectedTitle,
+        bodyText: bodyParts.join('\n\n'),
+        questions: allQuestions,
+        answerMap: mergedAnswerMap,
+        isStructuredExam,
+      };
+    }
+  }
+
+  return parseSingleExamSegment(rawInput);
 }

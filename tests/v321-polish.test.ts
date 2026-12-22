@@ -151,9 +151,9 @@ describe('v3.2.1 Global Knowledge Map Anti-Overlap Layout & Camera Fit', () => {
     ];
 
     const graph = buildGlobalKnowledgeGraph(explorations, models);
-    expect(graph.domains.length).toBe(13);
-    expect(graph.clusters.length).toBe(13);
-    expect(graph.nodes.length).toBe(13 + 23 + 2);
+    expect(graph.domains).toHaveLength(5);
+    expect(graph.clusters).toHaveLength(5);
+    expect(graph.nodes).toHaveLength(5 + 23 + 2);
 
     // Every pair of node circles must be strictly non-overlapping
     let overlappingCircles = 0;
@@ -168,6 +168,16 @@ describe('v3.2.1 Global Knowledge Map Anti-Overlap Layout & Camera Fit', () => {
       }
     }
     expect(overlappingCircles).toBe(0);
+
+    // Every child node must sit strictly inside its own domain cluster circle
+    const clusterByDom = new Map(graph.clusters.map((c) => [c.domain, c]));
+    for (const node of graph.nodes) {
+      if (node.kind === 'domain') continue;
+      const own = clusterByDom.get(node.domain)!;
+      expect(Math.hypot(node.x - own.cx, node.y - own.cy)).toBeLessThanOrEqual(
+        own.radius - node.radius - 10 + 0.01
+      );
+    }
 
     const cam = computeGraphFitTransform(graph.nodes, 900, 500, 48);
     expect(cam.scale).toBeGreaterThanOrEqual(0.14);

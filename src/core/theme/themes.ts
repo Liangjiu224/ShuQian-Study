@@ -1,3 +1,5 @@
+import { flushSync } from 'react-dom';
+import { isMobileNative } from '../platform';
 import {
   AppLanguage,
   AppearanceSettings,
@@ -8,6 +10,7 @@ import {
   FontFamilyId,
   FontScale,
   FontWeightLevel,
+  FrostedGlassMode,
   PageTransitionMs,
   TextContrastLevel,
   ThemePresetId,
@@ -87,6 +90,7 @@ export const DEFAULT_APPEARANCE: Required<
     | 'hideExploreInspirations'
     | 'bgOpacity'
     | 'cardAlpha'
+    | 'frostedGlass'
     | 'ambientMotion'
     | 'uiVersion'
     | 'uiLayoutStyle'
@@ -106,6 +110,7 @@ export const DEFAULT_APPEARANCE: Required<
   hideExploreInspirations: true,
   bgOpacity: 100,
   cardAlpha: 50,
+  frostedGlass: 'soft',
   ambientMotion: true,
   uiVersion: 4,
   uiLayoutStyle: 'clean4a',
@@ -562,9 +567,9 @@ export const TRANSITION_PRESETS: Array<{
   name: string;
   desc: string;
 }> = [
-  { ms: 280, name: '280ms 轻快', desc: '干脆利落，快速切换' },
-  { ms: 480, name: '480ms 柔缓', desc: '柔和淡入，不急不躁' },
-  { ms: 680, name: '680ms 慢境', desc: '如轻翻书页般舒缓渐入（默认）' },
+  { ms: 280, name: '280ms 轻快', desc: '干脆利落，切页、抽屉与弹窗快速响应' },
+  { ms: 480, name: '480ms 柔和', desc: '柔和流畅，舒展自然不急不躁' },
+  { ms: 680, name: '680ms 慢涌', desc: '如轻翻书页般舒缓渐入（默认）' },
 ];
 
 export const CARD_EDGE_PRESETS: Array<{
@@ -586,6 +591,16 @@ export const FONT_SCALES: Array<{
   { id: 'compact', name: '标准精简', basePx: 15, desc: '同屏容纳更多内容' },
   { id: 'comfortable', name: '舒适阅读（推荐）', basePx: 16, desc: '舒朗护眼，久读不费力' },
   { id: 'large', name: '宽松大字', basePx: 17.5, desc: '大字号高行距，阅读零压力' },
+];
+
+export const FROSTED_GLASS_PRESETS: Array<{
+  id: FrostedGlassMode;
+  name: string;
+  desc: string;
+}> = [
+  { id: 'off', name: '关闭', desc: '纯纸面渲染，零毛玻璃合成开销' },
+  { id: 'soft', name: '轻雾', desc: '温润双层景深磨砂（默认推荐）' },
+  { id: 'rich', name: '柔砂', desc: '高景深柔雾磨砂，壁纸融为温润色韵' },
 ];
 
 const LEGACY_THEME_MAP: Record<string, ThemePresetId> = {
@@ -615,6 +630,21 @@ function normalizeCustomColors(
     ...(typeof raw?.ink === 'string' && raw.ink.trim() ? { ink: raw.ink.trim() } : {}),
     ...(typeof raw?.border === 'string' && raw.border.trim() ? { border: raw.border.trim() } : {}),
   };
+}
+
+const CUSTOM_BG_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=_\s-]+$/i;
+const MAX_CUSTOM_BG_DATA_URL_LEN = 16 * 1024 * 1024;
+
+/**
+ * Strictly validates custom wallpaper URLs so imported backups/themes can never trigger
+ * outbound network requests, load local files, execute SVG scripts, or inject CSS expressions.
+ */
+export function sanitizeCustomBgDataUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_CUSTOM_BG_DATA_URL_LEN) return '';
+  if (!CUSTOM_BG_DATA_URL_RE.test(trimmed)) return '';
+  return trimmed;
 }
 
 function normalizeStyleFields(raw?: Partial<AppearanceSettings>) {
@@ -650,6 +680,10 @@ function normalizeStyleFields(raw?: Partial<AppearanceSettings>) {
     typeof raw?.cardAlpha === 'number' && !Number.isNaN(raw.cardAlpha)
       ? Math.max(0, Math.min(100, Math.round(raw.cardAlpha)))
       : DEFAULT_APPEARANCE.cardAlpha;
+  const frostedGlass: FrostedGlassMode =
+    raw?.frostedGlass === 'off' || raw?.frostedGlass === 'soft' || raw?.frostedGlass === 'rich'
+      ? raw.frostedGlass
+      : DEFAULT_APPEARANCE.frostedGlass;
   const ambientMotion =
     typeof raw?.ambientMotion === 'boolean' ? raw.ambientMotion : DEFAULT_APPEARANCE.ambientMotion;
   const contentWidth: ContentWidthMode =
@@ -681,9 +715,10 @@ function normalizeStyleFields(raw?: Partial<AppearanceSettings>) {
     hideExploreInspirations,
     bgOpacity,
     cardAlpha,
+    frostedGlass,
     ambientMotion,
     contentWidth,
-    customBgDataUrl: typeof raw?.customBgDataUrl === 'string' ? raw.customBgDataUrl : '',
+    customBgDataUrl: sanitizeCustomBgDataUrl(raw?.customBgDataUrl),
     customBgName: typeof raw?.customBgName === 'string' ? raw.customBgName : '',
     customColors: normalizeCustomColors(raw?.customColors),
     activeCustomThemeId: typeof raw?.activeCustomThemeId === 'string' ? raw.activeCustomThemeId : '',
@@ -702,6 +737,7 @@ export function extractStyleProfile(appearance: AppearanceSettings): UiStyleProf
     bgOpacity: fields.bgOpacity,
     transitionMs: fields.transitionMs,
     ambientMotion: fields.ambientMotion,
+    frostedGlass: fields.frostedGlass,
   };
 }
 
@@ -755,9 +791,13 @@ export function normalizeAppearance(raw?: Partial<AppearanceSettings>): Appearan
           ...(typeof item.cardAlpha === 'number' && !Number.isNaN(item.cardAlpha)
             ? { cardAlpha: Math.max(0, Math.min(100, Math.round(item.cardAlpha))) }
             : {}),
-          ...(typeof item.customBgDataUrl === 'string' && item.customBgDataUrl
-            ? { customBgDataUrl: item.customBgDataUrl }
+          ...(item.frostedGlass === 'off' || item.frostedGlass === 'soft' || item.frostedGlass === 'rich'
+            ? { frostedGlass: item.frostedGlass }
             : {}),
+          ...(() => {
+            const safeBg = sanitizeCustomBgDataUrl(item.customBgDataUrl);
+            return safeBg ? { customBgDataUrl: safeBg } : {};
+          })(),
           ...(typeof item.customBgName === 'string' && item.customBgName
             ? { customBgName: item.customBgName }
             : {}),
@@ -1028,10 +1068,74 @@ function ensureWebFontStylesheet(id: string, href?: string, fallbackHref?: strin
 }
 
 let lastAppliedThemeSig = '';
+let lastAppliedFullSig = '';
 let lastAppliedDark: boolean | null = null;
 let themeSwitchTimer: ReturnType<typeof setTimeout> | null = null;
 let themeSnapRaf1: number | null = null;
 let themeSnapRaf2: number | null = null;
+
+export function resetAppliedAppearanceCache(): void {
+  lastAppliedThemeSig = '';
+  lastAppliedFullSig = '';
+  lastAppliedDark = null;
+}
+
+export interface MotionDurationTokens {
+  sheetMs: number;
+  modalMs: number;
+  popoverMs: number;
+}
+
+/**
+ * Derives unified site-wide animation durations from the user's transition cadence (280 / 480 / 680ms).
+ * Collapses cleanly to 0ms when ambientMotion is disabled or prefers-reduced-motion is active.
+ */
+export function computeMotionDurationTokens(
+  transitionMs: PageTransitionMs = 680,
+  allowMotion = true
+): MotionDurationTokens {
+  if (!allowMotion) {
+    return { sheetMs: 0, modalMs: 0, popoverMs: 0 };
+  }
+  if (transitionMs <= 280) {
+    return { sheetMs: 230, modalMs: 190, popoverMs: 140 };
+  }
+  if (transitionMs <= 480) {
+    return { sheetMs: 320, modalMs: 260, popoverMs: 200 };
+  }
+  return { sheetMs: 420, modalMs: 340, popoverMs: 260 };
+}
+
+/**
+ * Computes circular View Transition reveal duration linked to transitionMs.
+ * Mobile starts slightly gentler (360ms+) so full-height portrait reveals feel effortless.
+ */
+export function computeThemeRippleDurationMs(
+  transitionMs: PageTransitionMs = 680,
+  isMobile = false
+): number {
+  if (isMobile) {
+    if (transitionMs <= 280) return 360;
+    if (transitionMs <= 480) return 420;
+    return 500;
+  }
+  if (transitionMs <= 280) return 340;
+  if (transitionMs <= 480) return 420;
+  return 520;
+}
+
+function interpolatePiecewiseCurve(value: number, knots: ReadonlyArray<readonly [number, number]>): number {
+  const x = Math.max(knots[0][0], Math.min(knots[knots.length - 1][0], value));
+  for (let i = 0; i < knots.length - 1; i++) {
+    const [x0, y0] = knots[i];
+    const [x1, y1] = knots[i + 1];
+    if (x <= x1) {
+      const t = x1 === x0 ? 0 : (x - x0) / (x1 - x0);
+      return y0 + (y1 - y0) * t;
+    }
+  }
+  return knots[knots.length - 1][1];
+}
 
 export interface CardAlphaTokens {
   readingAlpha: number;
@@ -1051,9 +1155,9 @@ export function computeCardAlphaTokens(rawAlpha: number): CardAlphaTokens {
   const clamped = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawAlpha) ? rawAlpha : 50)));
   const readingAlpha = Math.round(clamped * 0.96); // 0% -> 0%, 50% -> 48%, 100% -> 96%
   const paneAlpha = Math.round(clamped * 0.86); // 0% -> 0%, 50% -> 43%, 100% -> 86%
-  const glassAlpha = Math.round(8 + clamped * 0.80); // 0% -> 8%, 50% -> 48%, 100% -> 88%
+  const glassAlpha = Math.round(4 + clamped * 0.84); // 0% -> 4%, 50% -> 46%, 100% -> 88%
   const controlAlpha = Math.min(96, Math.round(4 + clamped * 0.92)); // 0% -> 4%, 50% -> 50%, 100% -> 96%
-  const veilOpacity = Number((0.05 + (clamped / 100) * 0.85).toFixed(2));
+  const veilOpacity = clamped === 0 ? 0 : Number(((clamped / 100) * 0.85).toFixed(2));
   const blurPx = clamped <= 12 ? 3 : clamped <= 35 ? 9 : 16;
   return {
     readingAlpha,
@@ -1066,17 +1170,529 @@ export function computeCardAlphaTokens(rawAlpha: number): CardAlphaTokens {
   };
 }
 
+export interface FrostedGlassTokens {
+  mode: FrostedGlassMode;
+  enabled: boolean;
+  blurPx: number;
+  mobileBlurPx: number;
+  saturatePct: number;
+  cardAlphaPct: number;
+  paneAlphaPct: number;
+  topbarAlphaPct: number;
+  controlAlphaPct: number;
+  veilOpacity: number;
+}
+
+const SOFT_CARD_KNOTS = [[0, 0], [25, 15], [50, 38], [75, 66], [100, 94]] as const;
+const SOFT_PANE_KNOTS = [[0, 0], [25, 12], [50, 34], [75, 60], [100, 88]] as const;
+const SOFT_TOPBAR_KNOTS = [[0, 2], [25, 18], [50, 42], [75, 68], [100, 92]] as const;
+const SOFT_CONTROL_KNOTS = [[0, 2], [25, 16], [50, 40], [75, 68], [100, 94]] as const;
+const SOFT_VEIL_KNOTS = [[0, 0], [25, 0.04], [50, 0.14], [75, 0.26], [100, 0.4]] as const;
+const SOFT_BLUR_KNOTS = [[0, 3], [25, 6], [50, 10], [75, 14], [100, 16]] as const;
+const SOFT_MOBILE_BLUR_KNOTS = [[0, 3], [25, 5], [50, 9], [75, 12], [100, 14]] as const;
+const SOFT_SATURATE_KNOTS = [[0, 108], [25, 118], [50, 128], [75, 134], [100, 136]] as const;
+
+const RICH_CARD_KNOTS = [[0, 1], [25, 18], [50, 42], [75, 70], [100, 96]] as const;
+const RICH_PANE_KNOTS = [[0, 0], [25, 15], [50, 38], [75, 64], [100, 90]] as const;
+const RICH_TOPBAR_KNOTS = [[0, 4], [25, 22], [50, 46], [75, 72], [100, 94]] as const;
+const RICH_CONTROL_KNOTS = [[0, 4], [25, 20], [50, 44], [75, 72], [100, 96]] as const;
+const RICH_VEIL_KNOTS = [[0, 0], [25, 0.04], [50, 0.12], [75, 0.24], [100, 0.36]] as const;
+const RICH_BLUR_KNOTS = [[0, 5], [25, 9], [50, 14], [75, 17], [100, 19]] as const;
+const RICH_MOBILE_BLUR_KNOTS = [[0, 4], [25, 8], [50, 11], [75, 14], [100, 15]] as const;
+const RICH_SATURATE_KNOTS = [[0, 112], [25, 124], [50, 136], [75, 142], [100, 144]] as const;
+
+/**
+ * Calibrated 0% -> 100% dual-coupled frosted glass curve (Scheme 1A):
+ * - 0%: near-clear transparent glass with whisper optical blur (0%/3px soft, 1%/5px rich, 0 veil)
+ * - 25%: airy light mist (15%/6px, 18%/9px)
+ * - 50%: balanced luminous frost sweet spot (38%/10px, 42%/14px)
+ * - 75%: matte book-paper frost (66%/14px, 70%/17px)
+ * - 100%: thick solid paper (94%/16px, 96%/19px)
+ */
+export function computeFrostedGlassTokens(
+  rawCardAlpha: number,
+  mode: FrostedGlassMode = 'soft',
+  isDark = false
+): FrostedGlassTokens {
+  const clamped = Math.max(0, Math.min(100, Math.round(Number.isFinite(rawCardAlpha) ? rawCardAlpha : 50)));
+  const base = computeCardAlphaTokens(clamped);
+  if (mode === 'off') {
+    return {
+      mode: 'off',
+      enabled: false,
+      blurPx: 0,
+      mobileBlurPx: 0,
+      saturatePct: 100,
+      cardAlphaPct: base.readingAlpha,
+      paneAlphaPct: base.paneAlpha,
+      topbarAlphaPct: base.glassAlpha,
+      controlAlphaPct: base.controlAlpha,
+      veilOpacity: base.veilOpacity,
+    };
+  }
+  const darkBoost = isDark && clamped > 0 ? 2 : 0;
+  if (mode === 'rich') {
+    return {
+      mode: 'rich',
+      enabled: true,
+      blurPx: Math.round(interpolatePiecewiseCurve(clamped, RICH_BLUR_KNOTS)),
+      mobileBlurPx: Math.round(interpolatePiecewiseCurve(clamped, RICH_MOBILE_BLUR_KNOTS)),
+      saturatePct: Math.round(interpolatePiecewiseCurve(clamped, RICH_SATURATE_KNOTS)),
+      cardAlphaPct: Math.min(98, Math.round(interpolatePiecewiseCurve(clamped, RICH_CARD_KNOTS)) + darkBoost),
+      paneAlphaPct: Math.min(94, Math.round(interpolatePiecewiseCurve(clamped, RICH_PANE_KNOTS)) + darkBoost),
+      topbarAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, RICH_TOPBAR_KNOTS)) + darkBoost),
+      controlAlphaPct: Math.min(98, Math.round(interpolatePiecewiseCurve(clamped, RICH_CONTROL_KNOTS))),
+      veilOpacity: clamped === 0 ? 0 : Number(interpolatePiecewiseCurve(clamped, RICH_VEIL_KNOTS).toFixed(2)),
+    };
+  }
+  return {
+    mode: 'soft',
+    enabled: true,
+    blurPx: Math.round(interpolatePiecewiseCurve(clamped, SOFT_BLUR_KNOTS)),
+    mobileBlurPx: Math.round(interpolatePiecewiseCurve(clamped, SOFT_MOBILE_BLUR_KNOTS)),
+    saturatePct: Math.round(interpolatePiecewiseCurve(clamped, SOFT_SATURATE_KNOTS)),
+    cardAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, SOFT_CARD_KNOTS)) + darkBoost),
+    paneAlphaPct: Math.min(92, Math.round(interpolatePiecewiseCurve(clamped, SOFT_PANE_KNOTS)) + darkBoost),
+    topbarAlphaPct: Math.min(94, Math.round(interpolatePiecewiseCurve(clamped, SOFT_TOPBAR_KNOTS)) + darkBoost),
+    controlAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, SOFT_CONTROL_KNOTS))),
+    veilOpacity: clamped === 0 ? 0 : Number(interpolatePiecewiseCurve(clamped, SOFT_VEIL_KNOTS).toFixed(2)),
+  };
+}
+
+const MAX_DECODED_WALLPAPERS = 12;
+const decodedWallpaperCache = new Map<string, HTMLImageElement | null>();
+const pendingWallpaperLoads = new Map<string, Promise<boolean>>();
+
+function rememberDecodedWallpaper(src: string, img: HTMLImageElement | null): void {
+  if (decodedWallpaperCache.has(src)) {
+    decodedWallpaperCache.delete(src);
+  }
+  decodedWallpaperCache.set(src, img);
+  while (decodedWallpaperCache.size > MAX_DECODED_WALLPAPERS) {
+    const oldestKey = decodedWallpaperCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    decodedWallpaperCache.delete(oldestKey);
+  }
+}
+
+export function isWallpaperDecoded(src: string): boolean {
+  return Boolean(src) && decodedWallpaperCache.has(src);
+}
+
+export function getCachedWallpaperImage(src: string): HTMLImageElement | null {
+  if (!src || !decodedWallpaperCache.has(src)) return null;
+  const img = decodedWallpaperCache.get(src) ?? null;
+  // Touch LRU recency
+  decodedWallpaperCache.delete(src);
+  decodedWallpaperCache.set(src, img);
+  return img;
+}
+
+export function getWallpaperDecodeCacheSize(): number {
+  return decodedWallpaperCache.size;
+}
+
+export function resetWallpaperDecodeCache(): void {
+  decodedWallpaperCache.clear();
+  pendingWallpaperLoads.clear();
+}
+
+/**
+ * Preloads and GPU-decodes a wallpaper asset, keeping a bounded LRU strong reference
+ * to the decoded HTMLImageElement so Chromium/Android WebView does not GC its decoded texture.
+ * Resolves cleanly (never throws) on decode completion or timeout fallback.
+ */
+export function preloadAndDecodeWallpaper(src: string, timeoutMs = 450): Promise<boolean> {
+  if (!src) return Promise.resolve(true);
+  if (decodedWallpaperCache.has(src)) {
+    rememberDecodedWallpaper(src, decodedWallpaperCache.get(src) ?? null);
+    return Promise.resolve(true);
+  }
+  const existing = pendingWallpaperLoads.get(src);
+  if (existing) return existing;
+  if (typeof Image === 'undefined') {
+    rememberDecodedWallpaper(src, null);
+    return Promise.resolve(true);
+  }
+
+  const job = new Promise<boolean>((resolve) => {
+    let settled = false;
+    let imgRef: HTMLImageElement | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      if (ok) rememberDecodedWallpaper(src, imgRef);
+      pendingWallpaperLoads.delete(src);
+      resolve(ok);
+    };
+
+    const timer = globalThis.setTimeout(() => finish(false), Math.max(40, timeoutMs));
+    try {
+      const img = new Image();
+      imgRef = img;
+      img.decoding = 'async';
+      img.onload = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().then(() => finish(true)).catch(() => finish(true));
+        } else {
+          finish(true);
+        }
+      };
+      img.onerror = () => finish(false);
+      img.src = src;
+      if (img.complete && img.naturalWidth > 0) {
+        if (typeof img.decode === 'function') {
+          img.decode().then(() => finish(true)).catch(() => finish(true));
+        } else {
+          finish(true);
+        }
+      }
+    } catch {
+      finish(false);
+    }
+  });
+  pendingWallpaperLoads.set(src, job);
+  return job;
+}
+
+export interface DualWallpaperSlotState {
+  activeSlot: 'a' | 'b';
+  slotA: string;
+  slotB: string;
+  fadingSlot: 'a' | 'b' | null;
+}
+
+export function createInitialDualWallpaperState(initialSrc: string): DualWallpaperSlotState {
+  return {
+    activeSlot: 'a',
+    slotA: initialSrc,
+    slotB: '',
+    fadingSlot: null,
+  };
+}
+
+export function advanceDualWallpaperSlots(
+  state: DualWallpaperSlotState,
+  nextSrc: string,
+  options?: { immediate?: boolean }
+): DualWallpaperSlotState {
+  const currentActiveSrc = state.activeSlot === 'a' ? state.slotA : state.slotB;
+  if (nextSrc === currentActiveSrc && !state.fadingSlot) {
+    return state;
+  }
+  const targetSlot: 'a' | 'b' = state.activeSlot === 'a' ? 'b' : 'a';
+  if (options?.immediate || !nextSrc || !currentActiveSrc) {
+    return {
+      activeSlot: targetSlot,
+      slotA: targetSlot === 'a' ? nextSrc : '',
+      slotB: targetSlot === 'b' ? nextSrc : '',
+      fadingSlot: null,
+    };
+  }
+  return {
+    activeSlot: state.activeSlot,
+    slotA: targetSlot === 'a' ? nextSrc : state.slotA,
+    slotB: targetSlot === 'b' ? nextSrc : state.slotB,
+    fadingSlot: targetSlot,
+  };
+}
+
+export function commitDualWallpaperSlot(state: DualWallpaperSlotState): DualWallpaperSlotState {
+  if (!state.fadingSlot) return state;
+  const promoted = state.fadingSlot;
+  return {
+    activeSlot: promoted,
+    slotA: promoted === 'a' ? state.slotA : '',
+    slotB: promoted === 'b' ? state.slotB : '',
+    fadingSlot: null,
+  };
+}
+
+export function computeThemeRippleRadius(x: number, y: number, vw: number, vh: number): number {
+  const maxX = Math.max(Math.abs(x), Math.abs(vw - x));
+  const maxY = Math.max(Math.abs(y), Math.abs(vh - y));
+  return Math.max(1, Math.ceil(Math.hypot(maxX, maxY)));
+}
+
+export interface ThemeTriggerEventLike {
+  clientX?: number;
+  clientY?: number;
+  detail?: number;
+  currentTarget?: EventTarget | null;
+  changedTouches?: ArrayLike<{ clientX: number; clientY: number }>;
+  touches?: ArrayLike<{ clientX: number; clientY: number }>;
+}
+
+export function extractThemeClickOrigin(
+  event?: ThemeTriggerEventLike,
+  viewport?: { width: number; height: number }
+): { x: number; y: number } {
+  const vw = viewport?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const vh = viewport?.height ?? (typeof window !== 'undefined' ? window.innerHeight : 800);
+  const touchPt = event?.changedTouches?.[0] || event?.touches?.[0];
+  if (touchPt && Number.isFinite(touchPt.clientX) && Number.isFinite(touchPt.clientY)) {
+    return { x: Math.round(touchPt.clientX), y: Math.round(touchPt.clientY) };
+  }
+  if (
+    event &&
+    typeof event.clientX === 'number' &&
+    typeof event.clientY === 'number' &&
+    (event.detail === undefined || event.detail > 0) &&
+    (event.clientX !== 0 || event.clientY !== 0)
+  ) {
+    return { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+  }
+  const el = event?.currentTarget as { getBoundingClientRect?: () => DOMRect } | null | undefined;
+  if (el && typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      return {
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+      };
+    }
+  }
+  return { x: Math.round(vw / 2), y: Math.round(vh / 2) };
+}
+
+export function isPortraitMobileViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(max-width: 900px) and (orientation: portrait)').matches;
+}
+
+export function resolveTargetWallpaperUrl(appearance: AppearanceSettings, portraitMobile?: boolean): string {
+  const eff = normalizeAppearance(appearance);
+  if (eff.themeId === 'custom') {
+    return sanitizeCustomBgDataUrl(eff.customBgDataUrl);
+  }
+  const preset = getActiveThemePreset(eff.themeId);
+  const isPortrait = portraitMobile ?? isPortraitMobileViewport();
+  return (isPortrait ? preset?.mobileBgImage : undefined) || preset?.bgImage || '';
+}
+
+type WallpaperUnderlayPreparer = (url: string, timeoutMs?: number) => Promise<void>;
+let registeredUnderlayPreparer: WallpaperUnderlayPreparer | null = null;
+
+export function registerWallpaperUnderlayPreparer(fn: WallpaperUnderlayPreparer | null): void {
+  registeredUnderlayPreparer = fn;
+}
+
+export async function prepareWallpaperUnderlay(url: string, timeoutMs = 450): Promise<void> {
+  if (!url || !registeredUnderlayPreparer) return;
+  try {
+    await registeredUnderlayPreparer(url, timeoutMs);
+  } catch {
+    // Non-fatal fallback
+  }
+}
+
+let themeSwitchNonce = 0;
+
+/**
+ * Scheme 4A Theme Transition Engine:
+ * - Always pre-decodes target wallpaper into LRU strong-ref cache AND pre-mounts it in the live
+ *   underlay <img> slot so its GPU texture is 100% rasterized BEFORE palette tokens flip.
+ * - Desktop: WAAPI circular clip-path View Transition from click origin, with all CSS transitions
+ *   frozen (`data-theme-vt='1'`) so the new snapshot never captures mid-transition colors or empty bg.
+ * - Mobile (Android WebView): bypasses Skia-tearing `startViewTransition` + `clip-path` completely;
+ *   performs atomic palette snap (`data-theme-snap='1'`) paired with immediate frame-0 GPU `opacity`
+ *   fade-out (260ms) of the outgoing top <img> over the already-painted underlay <img>.
+ */
+export async function runThemeSwitchTransition(params: {
+  currentAppearance?: AppearanceSettings;
+  nextAppearance: AppearanceSettings;
+  event?: ThemeTriggerEventLike;
+  commit: () => void;
+}): Promise<void> {
+  const { currentAppearance, nextAppearance, event, commit } = params;
+  const nonce = ++themeSwitchNonce;
+
+  if (typeof document === 'undefined' || typeof window === 'undefined') {
+    commit();
+    return;
+  }
+
+  const root = document.documentElement;
+  const curEff = normalizeAppearance(currentAppearance);
+  const nextEff = normalizeAppearance(nextAppearance);
+  const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const allowMotion = curEff.ambientMotion !== false && nextEff.ambientMotion !== false && !reduced;
+
+  if (!allowMotion) {
+    commit();
+    applyAppearanceToDocument(nextEff);
+    return;
+  }
+
+  const isMobile = isMobileNative() || Boolean(window.matchMedia?.('(max-width: 760px)').matches);
+  const targetUrl = resolveTargetWallpaperUrl(nextEff);
+  await preloadAndDecodeWallpaper(targetUrl, isMobile ? 800 : 600);
+  if (nonce !== themeSwitchNonce) return;
+
+  if (targetUrl) {
+    await prepareWallpaperUnderlay(targetUrl, isMobile ? 480 : 320);
+    if (nonce !== themeSwitchNonce) return;
+  }
+
+  type ViewTransitionLike = {
+    ready?: Promise<void>;
+    finished: Promise<void>;
+  };
+  type ViewTransitionDoc = Document & {
+    startViewTransition?: (cb: () => void) => ViewTransitionLike;
+  };
+  const vtDoc = document as ViewTransitionDoc;
+
+  if (!isMobile && typeof vtDoc.startViewTransition === 'function') {
+    const origin = extractThemeClickOrigin(event);
+    const radius = computeThemeRippleRadius(origin.x, origin.y, window.innerWidth, window.innerHeight);
+    const duration = computeThemeRippleDurationMs(nextEff.transitionMs, false);
+    root.style.setProperty('--vt-x', `${origin.x}px`);
+    root.style.setProperty('--vt-y', `${origin.y}px`);
+    root.style.setProperty('--vt-r', `${radius}px`);
+    root.style.setProperty('--vt-duration', `${duration}ms`);
+    root.dataset.themeVt = '1';
+    try {
+      const vt = vtDoc.startViewTransition(() => {
+        flushSync(() => {
+          commit();
+          applyAppearanceToDocument(nextEff);
+        });
+      });
+      const readyAnim = vt.ready
+        ? vt.ready
+            .then(() => {
+              if (typeof root.animate === 'function') {
+                try {
+                  root.animate(
+                    {
+                      clipPath: [
+                        `circle(0px at ${origin.x}px ${origin.y}px)`,
+                        `circle(${radius}px at ${origin.x}px ${origin.y}px)`,
+                      ],
+                    },
+                    {
+                      duration,
+                      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                      pseudoElement: '::view-transition-new(root)',
+                      fill: 'both',
+                    }
+                  );
+                } catch {
+                  // Pseudo-element WAAPI fallback handled by CSS variables if unsupported
+                }
+              }
+            })
+            .catch(() => {})
+        : Promise.resolve();
+      await Promise.all([readyAnim, vt.finished.catch(() => {})]);
+      return;
+    } catch {
+      // Fall through cleanly to real <img> top-layer fade-out fallback
+    } finally {
+      if (nonce === themeSwitchNonce) {
+        root.dataset.themeVt = '0';
+      }
+    }
+  }
+
+  // Mobile zero-tear path (and legacy desktop fallback):
+  // Snap UI tokens atomically in one frame while the pre-mounted underlay <img> is revealed by
+  // pure GPU opacity fade-out of the top <img> (zero Skia tile tear, zero blank card dropout).
+  if (isMobile) {
+    root.dataset.themeSnap = '1';
+    flushSync(() => {
+      commit();
+      applyAppearanceToDocument(nextEff);
+    });
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (nonce === themeSwitchNonce) {
+            root.dataset.themeSnap = '0';
+          }
+        });
+      });
+    } else {
+      root.dataset.themeSnap = '0';
+    }
+    return;
+  }
+
+  commit();
+  applyAppearanceToDocument(nextEff);
+}
+
 export function applyAppearanceToDocument(appearance?: AppearanceSettings): void {
   if (typeof document === 'undefined') return;
   const effective = normalizeAppearance(appearance);
   const vars = resolveAppearanceVars(effective);
   const root = document.documentElement;
   const dark = isAppearanceDark(effective);
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const allowMotion = effective.ambientMotion !== false && !reducedMotion;
+  const motionTokens = computeMotionDurationTokens(effective.transitionMs, allowMotion);
+  const rawCardAlpha = effective.cardAlpha ?? DEFAULT_APPEARANCE.cardAlpha;
+  const frostedMode: FrostedGlassMode = effective.frostedGlass || DEFAULT_APPEARANCE.frostedGlass;
+  const contrastLevel: TextContrastLevel = effective.textContrast || 'standard';
+  const cornerStyle: CardCornerStyle = effective.cardCornerStyle === 'sharp' ? 'sharp' : 'rounded';
+  const edgeStyle = effective.cardEdgeStyle || 'soft';
+  const bodyWeight = effective.fontWeight ?? DEFAULT_APPEARANCE.fontWeight;
+  const bgOpacityVal = effective.bgOpacity ?? DEFAULT_APPEARANCE.bgOpacity;
+  const customBgMarker =
+    effective.themeId === 'custom' && effective.customBgDataUrl
+      ? `${effective.customBgDataUrl.length}:${effective.customBgDataUrl.slice(0, 32)}:${effective.customBgDataUrl.slice(-16)}`
+      : '';
+
+  const fullSig = [
+    effective.themeId,
+    effective.activeCustomThemeId || '',
+    dark ? '1' : '0',
+    vars.paper,
+    vars.sheet,
+    vars.accent,
+    vars.ink,
+    vars.ruleBold,
+    customBgMarker,
+    contrastLevel,
+    cornerStyle,
+    edgeStyle,
+    rawCardAlpha,
+    frostedMode,
+    bgOpacityVal,
+    effective.transitionMs || 680,
+    allowMotion ? '1' : '0',
+    effective.fontScale,
+    effective.fontFamily,
+    bodyWeight,
+    effective.uiLayoutStyle || 'classic',
+    effective.contentWidth || 'wide',
+  ].join('|');
+
+  if (
+    lastAppliedFullSig === fullSig &&
+    root.dataset.theme === effective.themeId &&
+    root.style.getPropertyValue('--paper') === vars.paper &&
+    root.style.getPropertyValue('--motion-sheet-ms') === `${motionTokens.sheetMs}ms`
+  ) {
+    return;
+  }
 
   const themeSig = `${effective.themeId}|${effective.activeCustomThemeId || ''}|${vars.paper}|${vars.sheet}|${vars.accent}|${vars.ink}|${vars.ruleBold}|${effective.themeId === 'custom' && effective.customBgDataUrl ? '1' : '0'}`;
   const polarityFlipped = lastAppliedDark !== null && lastAppliedDark !== dark;
+  const viewTransitionActive = root.dataset.themeVt === '1';
 
-  if (polarityFlipped) {
+  if (viewTransitionActive) {
+    if (themeSwitchTimer) {
+      clearTimeout(themeSwitchTimer);
+      themeSwitchTimer = null;
+    }
+    root.dataset.themeSwitching = '0';
+    root.dataset.themeSnap = '0';
+  } else if (polarityFlipped) {
     // Crossing day <-> night: snap all text/surface tokens atomically in one frame
     // to prevent white-on-light transient contrast mismatch while background art still cross-fades.
     if (themeSwitchTimer) {
@@ -1108,9 +1724,9 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
     }, 280);
   }
   lastAppliedThemeSig = themeSig;
+  lastAppliedFullSig = fullSig;
   lastAppliedDark = dark;
 
-  const contrastLevel: TextContrastLevel = effective.textContrast || 'standard';
   const inkTarget = dark ? '#FFFFFF' : '#0A0908';
   const resolvedInk =
     contrastLevel === 'ultra'
@@ -1165,12 +1781,10 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.style.setProperty('--bg-glow-a', vars.glowA);
   root.style.setProperty('--bg-glow-b', vars.glowB);
   root.style.setProperty('--pattern-ink', vars.patternInk);
-  const cornerStyle: CardCornerStyle = effective.cardCornerStyle === 'sharp' ? 'sharp' : 'rounded';
   root.style.setProperty('--card-radius', cornerStyle === 'sharp' ? '0px' : vars.cardRadius);
   root.style.setProperty('--card-shadow-theme', vars.cardShadow);
   root.style.setProperty('--bg-veil', vars.veilCss);
 
-  const edgeStyle = effective.cardEdgeStyle || 'soft';
   const cardBw = edgeStyle === 'bold' ? '1.5px' : '1px';
   const cardEdge =
     edgeStyle === 'soft' ? vars.rule : edgeStyle === 'crisp' ? vars.ruleCrisp : vars.ruleBold;
@@ -1181,16 +1795,22 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.style.setProperty('--card-edge', cardEdge);
   root.style.setProperty('--btn-bw', cardBw);
   root.style.setProperty('--btn-edge', btnEdge);
-  const rawCardAlpha = effective.cardAlpha ?? DEFAULT_APPEARANCE.cardAlpha;
   const alphaTokens = computeCardAlphaTokens(rawCardAlpha);
+  const frostTokens = computeFrostedGlassTokens(rawCardAlpha, frostedMode, dark);
   root.style.setProperty('--fade-ms', `${effective.transitionMs || 680}ms`);
-  root.style.setProperty('--bg-opacity', ((effective.bgOpacity ?? DEFAULT_APPEARANCE.bgOpacity) / 100).toFixed(2));
-  root.style.setProperty('--bg-veil-opacity', String(alphaTokens.veilOpacity));
-  root.style.setProperty('--card-blur', `${alphaTokens.blurPx}px`);
-  root.style.setProperty('--card-alpha-pct', `${alphaTokens.readingAlpha}%`);
-  root.style.setProperty('--card-alpha-pane-pct', `${alphaTokens.paneAlpha}%`);
-  root.style.setProperty('--card-alpha-topbar-pct', `${alphaTokens.glassAlpha}%`);
-  root.style.setProperty('--card-alpha-control-pct', `${alphaTokens.controlAlpha}%`);
+  root.style.setProperty('--motion-sheet-ms', `${motionTokens.sheetMs}ms`);
+  root.style.setProperty('--motion-modal-ms', `${motionTokens.modalMs}ms`);
+  root.style.setProperty('--motion-popover-ms', `${motionTokens.popoverMs}ms`);
+  root.style.setProperty('--bg-opacity', (bgOpacityVal / 100).toFixed(2));
+  root.style.setProperty('--bg-veil-opacity', String(frostTokens.veilOpacity));
+  root.style.setProperty('--card-blur', `${frostTokens.blurPx}px`);
+  root.style.setProperty('--frost-blur', `${frostTokens.blurPx}px`);
+  root.style.setProperty('--frost-blur-mobile', `${frostTokens.mobileBlurPx}px`);
+  root.style.setProperty('--frost-saturate', `${frostTokens.saturatePct}%`);
+  root.style.setProperty('--card-alpha-pct', `${frostTokens.cardAlphaPct}%`);
+  root.style.setProperty('--card-alpha-pane-pct', `${frostTokens.paneAlphaPct}%`);
+  root.style.setProperty('--card-alpha-topbar-pct', `${frostTokens.topbarAlphaPct}%`);
+  root.style.setProperty('--card-alpha-control-pct', `${frostTokens.controlAlphaPct}%`);
 
   const scaleInfo = FONT_SCALES.find((f) => f.id === effective.fontScale) || FONT_SCALES[1];
   root.style.setProperty('--font-base', `${scaleInfo.basePx}px`);
@@ -1202,7 +1822,6 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   }
   root.style.setProperty('--font-sans', fontPreset.cssFamily);
 
-  const bodyWeight = effective.fontWeight ?? DEFAULT_APPEARANCE.fontWeight;
   root.style.setProperty('--font-weight-body', String(bodyWeight));
   root.style.setProperty('--font-weight-heading', String(Math.min(800, bodyWeight + 250)));
 
@@ -1213,7 +1832,9 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   root.dataset.theme = effective.themeId;
   root.dataset.dark = dark ? '1' : '0';
   root.dataset.ambient = effective.ambientMotion === false ? '0' : '1';
+  root.dataset.frosted = frostTokens.mode;
   root.dataset.transparentCards = alphaTokens.transparentCards ? '1' : '0';
+  root.dataset.ultraTransparent = rawCardAlpha <= 20 ? '1' : '0';
   root.dataset.edge = edgeStyle;
   root.dataset.corners = cornerStyle;
   root.dataset.contrast = contrastLevel;

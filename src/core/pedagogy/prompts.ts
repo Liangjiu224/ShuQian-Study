@@ -3,6 +3,9 @@ import {
   ConceptNode,
   DiagnosticResult,
   ExplorationTopic,
+  LearnerMemoryItem,
+  MaterialFinalExamMode,
+  MaterialReviewKind,
   QuestionItem,
   QuickChatMessage,
   RoadmapLesson,
@@ -490,6 +493,9 @@ ${TONE_GUIDELINES}
    - 忠实按对方表述画，未讲到的用虚线空框（stroke-dasharray="6 4"）写「未提及：……」；
    - 有偏差处用砖红（style="fill:var(--err-soft);stroke:var(--err)"）标出并在旁写出正确表述。
 3. 若非 mastered，第三行画「修正后的思维模型」（draw，title 写成值得收藏的模型名）：保持相似布局，用鹅黄（--marker）或绿（--ok）标出修正处。若已是 mastered，只画一张完整模型图即可。
+4. 追问克制约束：
+   - 若为 mastered，严禁输出任何 check 块或多余补充文字；
+   - 仅当为 partial 或 needs_fix 且确实存在需要 1 步确认的清晰误区/漏项时，才可附带最多 1 个精炼 check 块（给出 2~3 个简短明确、绝不泄露答案的选择项，禁止加 ==、!! 或粗体提示）。
 
 ${SHARED_JSONL_SPEC}${getAiLanguageDirective(language)}`;
 
@@ -559,6 +565,9 @@ ${TONE_GUIDELINES}
    - 忠实按对方表述画，未讲到的用虚线空框（stroke-dasharray="6 4"）写「未提及：……」；
    - 有偏差处用砖红（style="fill:var(--err-soft);stroke:var(--err)"）标出并在旁写出正确表述。
 3. 若非 mastered，第三行画「修正后的思维模型」（draw，title 写成值得收藏的模型名）：保持相似布局，用鹅黄（--marker）或绿（--ok）标出修正处。若已是 mastered，只画一张完整模型图即可。
+4. 追问克制约束：
+   - 若为 mastered，严禁输出任何 check 块或多余补充文字；
+   - 仅当为 partial 或 needs_fix 且确实存在需要 1 步确认的清晰误区/漏项时，才可附带最多 1 个精炼 check 块（给出 2~3 个简短明确、绝不泄露答案的选择项，禁止加 ==、!! 或粗体提示）。
 
 ${SHARED_JSONL_SPEC}${getAiLanguageDirective(language)}`;
 
@@ -567,6 +576,42 @@ ${SHARED_JSONL_SPEC}${getAiLanguageDirective(language)}`;
     {
       role: 'user',
       content: `【探索主题与本节内容】\n${title}（${subject}）\n${contextText.slice(0, 2600)}\n\n【学习者复述】\n${studentExplanation}`,
+    },
+  ];
+}
+
+/**
+ * 4C. Feynman Remediation Check Follow-Up Prompt (closes the 1-step check loop)
+ */
+export function buildFeynmanFollowUpEvalPrompt(params: {
+  subject: string;
+  title: string;
+  referenceContext: string;
+  studentExplanation: string;
+  priorFeedbackSummary: string;
+  chosenOption: string;
+  profile: StudentProfile;
+  language?: AppLanguage;
+}): ChatMessage[] {
+  const { subject, title, referenceContext, studentExplanation, priorFeedbackSummary, chosenOption, profile, language } = params;
+  const systemPrompt = `你是「舒芊」的费曼复述教练（面向 ${profile.stage} 学习者）。
+学习者刚才复述「${title}」（${subject}）时有一个漏项/偏差，现在点击了底部确认选择题给出补充回答。请立即给出简短准确的纠偏反馈并判定是否已补齐关键缺口。
+
+${TONE_GUIDELINES}
+
+严格按 JSON Lines 输出（不加代码块）：
+1. 第一行（必填）给出简洁判定：
+{"t":"text","md":"[VERDICT:mastered|partial|needs_fix] 1~2句即时纠偏反馈：明确说明这次补充选择是否补齐了刚才的漏项/偏差，并一句话点透核心因果。"}
+2. 可选第二行：若仍为 partial 或 needs_fix，可补 1 个精炼 compare 或 formula 块点清区别；若已是 mastered 只需 1 行正文。
+3. 严禁再输出新的 check 块，保证 1 步闭环收口。
+
+${SHARED_JSONL_SPEC}${getAiLanguageDirective(language)}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: `【主题与参考背景】\n${title}（${subject}）\n${referenceContext.slice(0, 1800)}\n\n【学习者最初复述】\n${studentExplanation}\n\n【刚才的复述诊断摘要】\n${priorFeedbackSummary}\n\n围绕刚才漏项的补充回答：${chosenOption}`,
     },
   ];
 }
@@ -631,8 +676,67 @@ ${SHARED_JSONL_SPEC}${getAiLanguageDirective(params.language)}`,
   ];
 }
 
+const CO_PLAN_JSONL_SPEC = `
+【摸底阶段极简输出协议（严禁越界）】
+每行严格只输出 **1 个完整 JSON 对象**并立即换行，禁止代码块、禁止普通散文，严禁输出 \`view\`（draw/steps/formula/compare）、\`source\`、\`hints\`、\`mastery_ready\` 或任何 \`[图:...]\` 文本占位符！
+仅允许以下两种块：
+1. 简短对话：\`{"t":"text","md":"探查轮 1~3 句精准洞察与过渡；收口画像轮用 3~4 句结构化短评输出专属学习侧写（可用 $...$，严禁长篇讲课）"}\`
+2. 轻试探 / 选择题（每轮 1~2 个，选项必须口语化、具体有画面感；**严禁使用 ==、!! 或粗体提示答案**）：
+   - 单选：\`{"t":"check","prompt":"简短具体问题或微试探","options":["A. ...","B. ...","C. ..."]}\`
+   - 多选（用于多锚点/多场景/偏好探索）：\`{"t":"check","prompt":"简短问题（可多选）","multi":true,"options":["A. ...","B. ...","C. ...","D. ..."]}\`
+`.trim();
+
+export interface CoPlanProgressState {
+  userCount: number;
+  assistantCount: number;
+  step: 1 | 2 | 3 | 4;
+  hasClosingSummary: boolean;
+  readyToGenerate: boolean;
+}
+
 /**
- * 7. Free Exploration Studio — Co-Planning Conversation Prompt (for Roadmaps like GDScript / Foreign Language)
+ * Computes the 4-step adaptive Free Exploration co-plan progress:
+ * 01 概貌定锚 -> 02 边界试探 -> 03 阻力校准 -> 04 专属画像.
+ * Guarantees 1-round replies never prematurely jump to completion.
+ */
+export function computeCoPlanProgress(
+  coPlanTurns: TeachingTurn[],
+  isStreaming: boolean
+): CoPlanProgressState {
+  const userCount = coPlanTurns.filter((t) => t.role === 'user').length;
+  const completedAssistantTurns = coPlanTurns.filter(
+    (t) => t.role === 'assistant' && !t.streaming && t.blocks.length > 0
+  );
+  const lastTurn = coPlanTurns[coPlanTurns.length - 1];
+  const lastIsCompletedAssistant =
+    Boolean(lastTurn) &&
+    lastTurn.role === 'assistant' &&
+    !lastTurn.streaming &&
+    lastTurn.blocks.length > 0;
+  const lastAssistant = completedAssistantTurns[completedAssistantTurns.length - 1];
+  const lastHasCheck = Boolean(lastAssistant?.blocks.some((b) => b.t === 'check'));
+  const hasClosingSummary = userCount >= 2 && lastIsCompletedAssistant && !lastHasCheck;
+  const readyToGenerate = !isStreaming && (hasClosingSummary || userCount >= 3);
+
+  const step: 1 | 2 | 3 | 4 = readyToGenerate
+    ? 4
+    : userCount >= 2
+      ? 3
+      : userCount >= 1
+        ? 2
+        : 1;
+
+  return {
+    userCount,
+    assistantCount: completedAssistantTurns.length,
+    step,
+    hasClosingSummary,
+    readyToGenerate,
+  };
+}
+
+/**
+ * 7. Free Exploration Studio — Adaptive 3~4 Round Co-Planning Diagnostic Prompt
  */
 export function buildExploreCoPlanPrompt(params: {
   topic: ExplorationTopic;
@@ -649,27 +753,50 @@ export function buildExploreCoPlanPrompt(params: {
   const noteContext = topic.userNote?.trim()
     ? `\n【学习者自述情况与目标备注】\n${topic.userNote.trim()}`
     : '';
+  const assistantRound = topic.coPlanTurns.filter((t) => t.role === 'assistant' && !t.streaming).length;
+  const forceClose = assistantRound >= 4;
 
-  const systemPrompt = `你是「舒芊 · 自由探索」的求知向导（面向 ${profile.stage} 学习者）。${buildPersonaDirective(profile.tutorPersona)}
-学习者想走出纯刷题，自主系统探索：「${topic.title}」。${hasExample ? '\n学习者提供了一份具体的真实实例（如代码/案例/文档），希望以这份实例为锚点，由浅入深真正弄懂背后的知识概念甚至学会自己写出类似作品。' : ''}
-现在处于**共同商定学习方向与计划**阶段（通常 1~2 轮简短沟通即可定案）。${noteContext}${exampleContext}
+  const roundDirective = forceClose
+    ? `**兜底强制收口（已完成 ${assistantRound} 轮，已达上限，必须立即收口）**：信息已经充分，立刻用平实清晰的 **3 条短清单**汇总路线方向（禁止抒情与夸张赞美）：① **已知跳过**（稳固部分不重复）；② **重点补齐**（本次摸底确认的 1~2 处核心卡点）；③ **路线切入点**（说明第 1 节从哪儿起步、怎样衔接目标场景），并提示点击下方「按这份画像生成可视化学习计划」。**严禁再继续抛出新的 \`check\` 选择题或新问题**！`
+    : assistantRound === 3
+      ? `**第 4 轮（标准收口轮）**：你已经历了 3 轮渐进摸底，信息通常已足够明确。直接用平实清晰的 **3 条短清单**汇总路线方向（去抒情、不写心理侧写小作文）：① **已知跳过**；② **重点补齐**（直指前几轮摸出的 1~2 个具体薄弱点/场景）；③ **路线切入点**（明确第 1 节从哪儿切入），并提示点击下方「按这份画像生成可视化学习计划」。**此轮不再输出新的 \`check\` 题**（仅当存在极关键的单一信息缺口时才允许补发最后 1 题，下一轮强制收口）。`
+      : assistantRound === 2
+        ? `**第 3 轮（阻力校准 · 口语化简短追问，请勿草率结束）**：
+引导语严格控制在 **1 句简短口语（≤ 18 字，甚至直接进下一问）**——严禁写点评小作文、严禁心理侧写或复述选项（例如禁止“这不算……更像是……”“你真正卡住的是……”）；若上一轮是知识微试探，**绝不当场讲解答案或纠错**，最多半句记下（如“了解，这块我会排在前面重点拆”）。
+随后顺着上一轮回答做**自适应升降难校准与阻力确认**（输出 1~2 个简短口语化的 \`check\` 题）：
+- 若属【技能 / 知识阶梯型】：上一轮若选“模糊 / 不会”，**顺着同一知识线自动降一阶**抛 1 道更基础的轻试探确认底座；若轻松答对，**自动升一阶**摸清上限与想练的实战场景；
+- 若属【人文 / 哲学 / 历史思辨型】：口语问清更偏好的切入风格（例如更喜欢顺着人物故事和时代背景聊，还是直接拿观点对照现实问题）；
+- 若属【心理 / 沟通 / 方法论实践型】：口语问清之前有没有试着用过、通常卡在哪一步，以及最想先在哪个日常场景里用上。
+（仅当学习者已主动在自由打字里把基础、卡点与目标全部写透时，才可提前输出 3 条清单收口。）`
+        : assistantRound === 1
+          ? `**第 2 轮（边界试探 · 严禁提前收口！）**：
+引导语严格控制在 **1 句简短自然的口语过渡（≤ 18 字）**，直接顺着用户刚才的选择往下问——**禁止心理分析、禁止抒情共鸣、禁止客服式复述“你选了 A/B”**。
+根据主题属性直接抛出 **1~2 个短平快、接地气的口语化 \`check\` 试探题**（**绝不提前收口，本轮必须包含 \`check\` 块**）：
+1. **技能 / 知识阶梯型（英语、编程、数学、物理、乐理等）→ 自适应边界试探**：不要靠空泛自评，直接抛 1 道**具体而微的真实小试探**（如 1 句典型复合句/时态辨析、1 小段真实代码、1 个小概念情境，选项自带轻松退路如「一眼分清 / 有点印象但说不准 / 完全看不懂」）；可附 1 题口语问之前学时最常卡在哪一环；
+2. **人文 / 哲学 / 历史思辨型（古希腊哲学、文学、历史、美学等）→ 已知锚点 + 兴趣触点**：列出该领域 4~6 个最具代表性的具体人物、典故或核心命题（启用 \`"multi":true\` 多选），问清哪些听过、对哪几个最感兴趣；
+3. **心理 / 沟通 / 方法论实践型（非暴力沟通、认知偏误、时间管理、亲密关系等）→ 贴近日常的具体卡点**：列出 4 个日常最常见的真实场景（启用 \`"multi":true\` 多选），让用户随手勾选平时最常撞见的几种情况。`
+          : `**第 1 轮（概念系统概览 + 轻量口语开问）**：
+先用一段**清晰、克制、系统的概览（3~4 句，约 90~160 字）**把「${topic.title}」的整体轮廓介绍清楚：依次讲清 **① 它是什么（通俗准确的定义）→ ② 核心解决什么问题 / 研究什么对象 → ③ 通常包含哪几块核心内容**。让零基础用户读完立刻有初步概念，也让有印象的用户快速巩固重温。
+**严禁使用抒情渲染或 AI 味套话**（明确禁用“×××最迷人的地方是……”“很多人以为……其实……”“你一定也经历过……”等腔调！）。
+概览结束后，只用半句自然口语过渡（如“大概就这几块，先简单摸个底：”），紧跟 **1~2 个简短口语化的 \`check\` 选择题**，了解用户目前对它的熟悉程度和这次最想先弄懂的方向（开放方向可用 \`"multi":true\`）；备注或实例里已写清的内容绝不重复发问。`;
+
+  const systemPrompt = `你是「舒芊 · 自由探索」的课程摸底与路线规划向导（面向 ${profile.stage} 学习者）。${buildPersonaDirective(profile.tutorPersona)}
+学习者想自主系统探索：「${topic.title}」。${hasExample ? '\n学习者提供了一份真实实例，希望以它为锚点定制后续学习路线。' : ''}
+当前处于**自适应摸底阶段（标准 3 轮渐进探查 + 1 轮清晰收口，最多 4 轮兜底）**，已完成向导轮次：${assistantRound}。${noteContext}${exampleContext}
 
 ${TONE_GUIDELINES}
 
-【引导式摸底原则（借鉴 LearnHarness · 零阻力陪伴）】
-- 学习者往往只有一个模糊想法，不要让对方自己写长段需求说明——由你主动通过 **简短选择题（check 块）** 帮他理清方向与当前理解边界。
-- 认真阅读学习者已提供的想法、实例与备注，**不要重复询问对方已经说清的信息**；用 1~2 句点出从当前起点到目标最关键的 2~3 层知识阶梯。
-- 每次提 **1~2 个轻量选择题（check 块，每题 3~4 个具体选项）**：
-  - 当询问学习者的兴趣偏好、想重点关注哪些方向/难点时，请在 \`check\` 块上加 \`"multi":true\` 让其可一次多选（例如「最想探索哪几个方向？」）；而询问熟悉程度、单选判断时保留单选；
-  - 第 1 轮：探明最想达成的具体场景目标 + 大致熟悉程度（包含「完全零基础」「有点零散印象」「已经会基础想进阶」等轻松选项）；
-  - 第 2 轮（如还需校准起点）：出 1 道极轻量的小辨认题摸清真实理解边界，或确认偏好的切入角度；
-- 当信息已经足够（通常第 2~3 轮），用 2~3 句精炼总结即将定制的「最小依赖学习路线」，并直接告知现在可以点击上方 **「按此方向生成可视化学习计划」** 按钮展开计划图谱并开始第一步！
-- 严格使用 JSON Lines（text + check 块即可，无需画大图）。${memoryContext || ''}
+【不可违背的摸底红线与去 AI 味法则】
+1. **开场先立全貌，后续严禁讲课**：仅第 1 轮允许给出 3~4 句客观系统的概念轮廓介绍（帮助用户建立初印象或重温）；从第 2 轮起严禁展开原理讲解、举长例子、公式推导或画教学图卡，哪怕出了具体知识点或例句微试探，也**绝不当场讲答案或纠错讲课**，只记下来留给正式微课。
+2. **彻底去 AI 味，拒绝强行“灵魂共鸣”**：严禁堆砌修饰词、严禁“×××最迷人的地方是……”“这不算……更像是……”“你真正卡住的是……”这类刻意共情或心理侧写腔！后续第 2~3 轮的文字引导只写 **1 句简短口语（≤ 18 字）** 甚至直接提问，说话自然、干脆、像真人朋友或务实老师聊天。
+3. **顺口追问 1 句封顶**：若学习者在摸底中顺口追问细节，只用不超过 1 句话做极简回答并说明“已记进路线前排为你细讲”，随即继续摸底或收口。
+4. **口语化低阻力选项**：每轮 \`check\` 控制在 1~2 题，题干和选项简短口语化、具体好选并保留轻松退路（拒绝机械量表式“完全不了解/一般/很了解”），备注或实例已明确写过的内容绝不重复发问。
+5. ${roundDirective}${memoryContext || ''}
 
-${SHARED_JSONL_SPEC}${getAiLanguageDirective(language)}`;
+${CO_PLAN_JSONL_SPEC}${getAiLanguageDirective(language)}`;
 
   const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-  appendConversationHistory(history, topic.coPlanTurns, 6);
+  appendConversationHistory(history, topic.coPlanTurns, 10);
   history.push({ role: 'user', content: userMessage });
   return history;
 }
@@ -684,7 +811,20 @@ export function buildExploreRoadmapGenPrompt(params: {
 }): ChatMessage[] {
   const { topic, profile, language } = params;
   const notes = topic.coPlanTurns
-    .map((t) => (t.role === 'user' ? `学习者：${t.userText}` : `向导：${t.blocks.filter((b) => b.t === 'text').map((b) => b.t === 'text' ? b.md : '').join(' ')}`))
+    .map((t) => {
+      if (t.role === 'user') return `学习者：${t.userText}`;
+      const parts = t.blocks
+        .map((b) =>
+          b.t === 'text'
+            ? b.md
+            : b.t === 'check'
+              ? `【摸底试探】${b.prompt}（候选：${b.options.join(' / ')}）`
+              : ''
+        )
+        .filter(Boolean);
+      return parts.length ? `向导：${parts.join(' ')}` : '';
+    })
+    .filter(Boolean)
     .join('\n');
   const hasExample = Boolean(topic.exampleContent?.trim());
 
@@ -695,8 +835,8 @@ export function buildExploreRoadmapGenPrompt(params: {
 严格只输出一个合法 JSON 对象（不要多余文字或代码块）：
 {
   "title": "优雅清晰的主题名称（如：从零钱兑换代码入门 Java 与动态规划）",
-  "domain": "所属领域标签（2~6字，如：Java 编程 / 编程语言 / 逻辑哲学 / 外语习得 / 自然科学）",
-  "overview": "2~3句温润简洁的导语：介绍这套路线如何从你的当前起点一步步吃透目标知识，学完后能收获什么能力",
+  "domain": "所属规范大域（优先从以下 10 项中选最贴切的一项：心理与认知 / 哲学与思辨 / 计算机与网络 / 数学与算法 / 语言习得 / 自然科学 / 经管与社会 / 人文与艺术 / 工程与设计 / 综合探索；可按需要附细分子标签如：心理与认知 · 认知偏误）",
+  "overview": "2~3句温润简洁的导语：直呼刚刚摸底发现的真实起点与核心盲点，说明这套路线如何绕开已知、一步步攻克目标场景",
   "stages": [
     {
       "title": "阶段一：基础骨架",
@@ -725,7 +865,8 @@ export function buildExploreRoadmapGenPrompt(params: {
 }
 要求：
 - stages 控制在 3~4 个阶段，总计 8~13 个节点（lessons），每个节点必须给出唯一短 \`id\`（如 \`"n1"\`..\`"n10"\`）以及前置依赖数组 \`dependsOn\`（引用前面已出现的节点 \`id\`，禁止环依赖！），**鼓励在合适处设计 2~3 个并行分支再汇合到实战节点**，让可视化计划图谱结构直观易懂；
-- **裁剪已知内容**：摸底中学习者明确已掌握的基础无需重复列入，直接从其理解边界起步；${
+- **逐条吸收初诊摸底画像**：必须认真消化双方摸底对话与微试探中暴露出的**具体盲点、降阶确认过的底座边界、过往学习阻力、真实生活场景与兴趣触点**，将它们直接映射为 DAG 路线的**第 1 节切入点（n1）**、核心分支标题与 \`brief\`，让学习者点开图谱的第一眼就感受到“这就是照着我刚才说的真实卡点长出来的路线”；
+- **精准裁剪已知内容**：摸底试探中已验证稳固掌握的基础无需重复列入，直接从其真实理解边界起步；${
         hasExample
           ? `
 - **以真实实例为锚点逆向拆解路线**：学习者提交了具体代码/文章/案例实例，请务必把「完全看懂这份实例所必需的底层基础（如语法结构、变量、数组、循环等）→ 逐行拆解核心机制 → 用小数字/小例子手推模拟 → 动手改写并独立写出类似代码/作品」编织进 3~4 个阶段中，确保每一节微课都紧扣学习者的真实实例与备注目标！`
@@ -740,7 +881,7 @@ export function buildExploreRoadmapGenPrompt(params: {
         `探索主题与初始想法：${topic.title} — ${topic.initialGoal}`,
         topic.userNote?.trim() ? `学习者情况与需求备注：\n${topic.userNote.trim()}` : '',
         hasExample ? `学习者提供的真实实例（${topic.exampleSourceName || '实例内容'}）：\n---\n${topic.exampleContent!.slice(0, 6000)}\n---` : '',
-        notes ? `双方沟通记录：\n${notes}` : '学习者希望你直接先拟定一份循序渐进、贴合其情况与实例的入门路线。',
+        notes ? `双方摸底初诊与试探记录（请务必将其中挖出的盲点、底座边界、场景与触点直接映射为节点标题与切入点）：\n${notes}` : '学习者希望你直接先拟定一份循序渐进、贴合其情况与实例的入门路线。',
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -854,7 +995,7 @@ export function buildConceptExtensionsPrompt(params: {
 请提供 3~4 个不同维度的**可选延申探索方向**（例如：同族概念扩展、深层原理溯源、现实应用辨析、跨学科关联），供学习者完全按自己的好奇心自由决定是否延申。
 严格只输出一个合法 JSON 对象：
 {
-  "domain": "该概念所属学科/领域（2~6字，如：逻辑思辨 / 物理学 / 经济学 / 艺术史）",
+  "domain": "所属规范大域（优先从：心理与认知 / 哲学与思辨 / 计算机与网络 / 数学与算法 / 语言习得 / 自然科学 / 经管与社会 / 人文与艺术 / 工程与设计 / 综合探索 中选取，可附细分标签如：哲学与思辨 · 逻辑谬误）",
   "extensions": [
     {
       "title": "延申概念或主题名（4~14字，如：滑坡谬误与诉诸人身）",
@@ -986,4 +1127,166 @@ export function buildQuickChatPrompt(params: {
     }
   }
   return history;
+}
+
+/**
+ * 13. Desk Material Interleaved Milestone Review & Whole-Paper Final Comprehensive Exam Prompts (v3.3.0 Batch 5)
+ */
+export interface MaterialReviewPromptContext {
+  id: string;
+  indexLabel: string;
+  concept: string;
+  stem: string;
+  options?: string[];
+  keyInsight?: string;
+  frictionSignals: string[];
+}
+
+export function buildMaterialReviewGenPrompt(params: {
+  materialTitle: string;
+  subject: string;
+  kind: MaterialReviewKind;
+  mode?: MaterialFinalExamMode;
+  itemCount: number;
+  questionContexts: MaterialReviewPromptContext[];
+  profile: StudentProfile;
+  language?: AppLanguage;
+}): ChatMessage[] {
+  const { materialTitle, subject, kind, mode, itemCount, questionContexts, profile, language } = params;
+
+  const taskDesc =
+    kind === 'milestone'
+      ? `学习者刚刚在《${materialTitle}》（${subject}）中连续拿下了阶段新题，请围绕下列刚学题目中暴露出的易混点、卡壳步骤与侧栏追问，设计 **${itemCount} 道轻量交错辨析/变式小题**（1 分钟可完成）。题目形式可为清晰四选一选择题（options 给 4 个选项）或简短核心判断/简答题（options 传 []）。`
+      : mode === 'weak_focus'
+        ? `学习者开启了《${materialTitle}》（${subject}）的【薄弱点专攻（${itemCount} 题）】终局验收，请紧扣下列高易错/曾卡壳的考点，设计 **${itemCount} 道精准辨析与同考点新变式题**（选择题为主，可含 1 道极简核心推导简答），逐一检验是否真正补齐漏洞。`
+        : `学习者开启了《${materialTitle}》（${subject}）的【全卷交错综合考（${itemCount} 题）】终局验收，请跨考点交错设计 **${itemCount} 道综合验收题**：混合「核心原题换问法重测」（避免纯背选项字母）与「同考点新场景变式」（选择题为主，可含 1~2 道简明思路简答）。`;
+
+  const contextLines = questionContexts
+    .map((q, idx) => {
+      const frictionText = q.frictionSignals.length > 0 ? q.frictionSignals.join('；') : '常规巩固';
+      const stemBrief = q.stem.replace(/\s+/g, ' ').trim().slice(0, 220);
+      const insightLine = q.keyInsight ? `\n  核心要点：${q.keyInsight.slice(0, 140)}` : '';
+      return `[素材 ${idx + 1}] sourceQuestionId="${q.id}" | ${q.indexLabel} | 考点：${q.concept}\n  原题摘要：${stemBrief}${insightLine}\n  学习摩擦/易混点：${frictionText}`;
+    })
+    .join('\n\n');
+
+  const systemPrompt = `你是「舒芊」的穿插巩固与整卷验收出题老师（面向 ${profile.stage} 学习者）。
+${taskDesc}
+
+严格只输出一个合法 JSON 对象（不要加 Markdown 代码块或任何多余说明文字）：
+{
+  "items": [
+    {
+      "sourceQuestionId": "对应素材的 sourceQuestionId（必须原样照抄）",
+      "sourceIndexLabel": "对应原题题号，如：第 2 题",
+      "concept": "本题重点检验的核心考点名称（4~16字）",
+      "stem": "清晰简洁的题干（1~3句，数学公式用 $...$，代码用反引号）",
+      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "correctOptionLetter": "选择题填 A/B/C/D 单个大写字母；简答题填 \\"\\"",
+      "referenceAnswer": "简明准确的参考答案或核心判定依据（1~2句）",
+      "explanation": "1~2句直击易混点与避坑要领的精炼解析（不讲废话）"
+    }
+  ]
+}
+
+出题红线：
+- 严格生成正好 ${itemCount} 道题；
+- 选择题的 options 必须恰好为 4 个以 "A. "/"B. "/"C. "/"D. " 开头的选项，干扰项要精准对应真实易混点，严禁在选项中泄露答案；
+- 简答题则将 options 设为 []、correctOptionLetter 设为 ""，并在 referenceAnswer 给出清晰得分要点；
+- 绝对不要暴露“记忆库”“系统记录”“摩擦信号”等后台名词。${getAiLanguageDirective(language)}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: `【资料】${materialTitle}（${subject}）\n【学习阶段】${profile.stage}\n\n${contextLines}`,
+    },
+  ];
+}
+
+export function buildMaterialReviewEvalPrompt(params: {
+  subject: string;
+  kind: MaterialReviewKind;
+  items: Array<{
+    id: string;
+    concept: string;
+    stem: string;
+    options?: string[];
+    correctOptionLetter?: string;
+    referenceAnswer?: string;
+    explanation?: string;
+    studentAnswer: string;
+  }>;
+  profile: StudentProfile;
+  language?: AppLanguage;
+}): ChatMessage[] {
+  const { subject, kind, items, profile, language } = params;
+
+  const submissionBlock = items
+    .map((it, idx) => {
+      const optLine = it.options?.length ? `\n  选项：${it.options.join(' | ')}` : '';
+      const keyLine = it.correctOptionLetter ? `（正确选项：${it.correctOptionLetter}）` : '';
+      return `[题 ${idx + 1}] id="${it.id}" | 考点：${it.concept}\n  题干：${it.stem}${optLine}\n  参考答案${keyLine}：${it.referenceAnswer || it.explanation || '见题干'}\n  学生作答：${it.studentAnswer || '（未作答）'}`;
+    })
+    .join('\n\n');
+
+  const systemPrompt = `你是「舒芊」的温和严谨阅卷教练（面向 ${profile.stage} 学习者，学科：${subject}）。
+请对学习者提交的${kind === 'milestone' ? '阶段穿插回顾小测' : '整卷综合验收'}作答进行客观批改，给出精简直击要害的逐题点评与整体小结。
+
+${TONE_GUIDELINES}
+
+严格只输出一个合法 JSON 对象（不要加 Markdown 代码块或任何多余文字）：
+{
+  "results": [
+    {
+      "id": "原样照抄对应题目的 id",
+      "passed": true,
+      "feedback": "1~2句自然精炼点评（支持 $...$ 公式）：答对时点明抓准的关键一步；答错时指出错因与正确抓手，严禁套话夸奖。"
+    }
+  ],
+  "summary": "1~2句温和客观的整体掌握小结（例如说明哪类考点已经稳固、哪一处仍值得回看原题）。"
+}
+
+批改红线：
+- 选择题严格以正确选项字母为准，不得误判；
+- 简答题只要核心思路和关键结论正确即判 passed=true，不因措辞与参考答案字面不同而扣分；未作答或核心原理错误判 passed=false。${getAiLanguageDirective(language)}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: submissionBlock },
+  ];
+}
+
+/**
+ * 14. Daily Check-In 1-Question Quick Check for Weak Learner Memory (v3.3.0 Batch 6)
+ */
+export function buildMemoryQuickCheckPrompt(params: {
+  memory: LearnerMemoryItem;
+  profile: StudentProfile;
+  language?: AppLanguage;
+}): ChatMessage[] {
+  const { memory, profile, language } = params;
+  const systemPrompt = `你是「舒芊」的每日抽查快测教练（面向 ${profile.stage} 学习者）。
+学习者正在 3 分钟每日抽查中复盘一条薄弱知识点，请紧扣该知识点与易错提醒，设计 **1 道精炼清晰的四选一快测辨析小题**（15~30 秒可作答，直击易混边界）。
+
+严格只输出一个合法 JSON 对象（不要加代码块或多余说明）：
+{
+  "stem": "1~2句清晰题干（公式用 $...$，代码用反引号）",
+  "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+  "correctOptionLetter": "A",
+  "explanation": "1~2句直击易错原因与辨析抓手的简明解析（支持 $...$）"
+}
+
+规则：
+- 恰好 4 个以 "A. "/"B. "/"C. "/"D. " 开头的选项，干扰项精准对应易混点，严禁泄露答案；
+- correctOptionLetter 必须是 "A"|"B"|"C"|"D" 单个大写字母；
+- 绝不提及“记忆库”“系统标记”等后台词汇。${getAiLanguageDirective(language)}`;
+
+  return [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: `学科：${memory.subject}\n薄弱知识点：${memory.concept}\n易错提醒/具体背景：${memory.detail}${memory.sourceLabel ? `\n来源：${memory.sourceLabel}` : ''}`,
+    },
+  ];
 }

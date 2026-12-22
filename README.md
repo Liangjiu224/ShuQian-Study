@@ -36,15 +36,15 @@
 
 ## 下载与安装
 
-普通用户无需配置开发环境，直接从 [**Releases 页面**](https://github.com/Liangjiu224/ShuQian-Study/releases/latest) 下载当前 **v3.2.1** 安装包即可使用：
+普通用户无需配置开发环境，直接从 [**Releases 页面**](https://github.com/Liangjiu224/ShuQian-Study/releases/latest) 下载当前 **v3.3.2** 安装包即可使用：
 
 | 平台 | 安装包文件 | 说明 | 直达下载 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `ShuQian-Setup-3.2.1.exe` | 原生 WPF 单文件安装程序，支持自选路径与标准卸载 | [下载 Windows 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.2.1/ShuQian-Setup-3.2.1.exe) |
-| **Android 手机版** | `ShuQian-3.2.1-android.apk` | 正式签名 APK，适配竖屏手势、拍照单题裁剪与局域网 Wi-Fi 扫码同步 | [下载 Android 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.2.1/ShuQian-3.2.1-android.apk) |
+| **Windows 桌面版** | `ShuQian-Setup-3.3.2.exe` | 原生 WPF 单文件安装程序，支持自选路径与标准卸载 | [下载 Windows 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.2/ShuQian-Setup-3.3.2.exe) |
+| **Android 手机版** | `ShuQian-3.3.2-android.apk` | 正式签名 APK，适配竖屏手势、拍照单题裁剪与局域网 Wi-Fi 扫码同步 | [下载 Android 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.2/ShuQian-3.3.2-android.apk) |
 
 > [!TIP]
-> **隐私与模型密钥说明**：软件本身不包含任何内置 API 密钥。首次打开后，在「设置 → AI 与语音」填入你自己的 API Key 即可（兼容 DeepSeek、智谱清言免费模型 `glm-4-flash`、硅基流动、魔搭、Gemini、OpenRouter 以及本地 Ollama）。所有密钥与学习记录均仅保存在你的本地设备中，导出跨设备备份时也会自动剥离密钥。
+> **隐私与模型密钥说明**：软件本身不包含任何内置 API 密钥。首次打开后，在「设置 → AI 与语音」填入你自己的 API Key 即可（兼容 DeepSeek、智谱清言免费模型 `glm-4-flash`、硅基流动、魔搭、Gemini、OpenRouter 以及本地 Ollama）。桌面端采用操作系统级 `safeStorage` 加密存储本地密钥，所有学习记录仅保存在本地设备中，导出跨设备备份时也会自动剥离密钥。
 
 ---
 
@@ -57,7 +57,7 @@
     <td width="50%" valign="top">
       <img src="./docs/screenshots/desktop-01-home.png" alt="主书桌总览" width="100%" />
       <br />
-      <strong>主书桌总览</strong>：集中管理试卷资料掌握进度、自由探索足迹与收藏的思维模型。
+      <strong>主书桌总览</strong>：集中展示今日待温习提醒、3 分钟每日抽查入口、错题讲义与各资料册掌握进度。
     </td>
     <td width="50%" valign="top">
       <img src="./docs/screenshots/desktop-02-study-room.png" alt="苏格拉底伴学室" width="100%" />
@@ -79,56 +79,56 @@
   </tr>
 </table>
 
-### v3.2 新增亮点（知识地图 · 15 秒概念卡 · 局域网同步 · 单题裁剪）
+### v3.2 ~ v3.3 进阶亮点（知识地图 · 整卷综合验收 · 记忆抽查 · 动态画卷）
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <img src="./docs/screenshots/desktop-09-knowledge-map.png" alt="全局知识地图" width="100%" />
       <br />
-      <strong>全局知识地图</strong>：聚合展示跨领域探索主题与思维模型关联，支持按领域筛选、防重叠排版与一键跳转复习。
+      <strong>全局知识地图（焕新版）</strong>：支持多领域筛选、细节视图滚轮缩放与「智能归类整理」，点击任意节点直达对应探索主题。
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-10-concept-card.png" alt="新词 15 秒概念卡" width="100%" />
+      <img src="./docs/screenshots/desktop-13-paper-exam.png" alt="整卷综合验收" width="100%" />
       <br />
-      <strong>新词 15 秒概念卡</strong>：用「三句白话 + 结构图 + 前置铺垫」快速拆解陌生术语，随时转入深度探索。
+      <strong>整卷综合验收</strong>：学完一整份试卷后自动生成关联原卷的全卷交错综合考题，检验真实迁移与巩固效果。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-11-lan-sync.png" alt="局域网 Wi-Fi 双端同步" width="100%" />
+      <img src="./docs/screenshots/desktop-05-memory.png" alt="舒芊学习记忆库与每日抽查" width="100%" />
       <br />
-      <strong>局域网 Wi-Fi 双端同步</strong>：100% 本地内网直连扫码合并电脑与手机数据，零云端中转、密钥同步默认关闭。
+      <strong>学习记忆库与每日抽查</strong>：静默记录掌握度、追踪实战强化次数，支持 3 分钟每日抽查、原地纠错与一键「回到原题 ↗」。
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-12-question-crop.png" alt="拍照单题手动框选裁剪" width="100%" />
+      <img src="./docs/screenshots/desktop-07-themes.png" alt="外观与氛围设置（仲夏月野动态画卷）" width="100%" />
       <br />
-      <strong>拍照单题手动裁剪</strong>：上传试卷照片后自由框选单道题精准识别，节省 Token 并减少干扰。
+      <strong>外观与动态画卷</strong>：经典手账与清爽留白双风格、8 套日/夜动态画卷主题、磨砂透光微调与自定义壁纸智能配色。
     </td>
   </tr>
 </table>
 
 <details>
-<summary><strong>展开查看更多桌面细节（学习记忆库 · 资料收录 · 8 套主题 · 多平台接口）</strong></summary>
+<summary><strong>展开查看更多桌面细节（15 秒概念卡 · 局域网同步 · 单题裁剪 · 多平台接口）</strong></summary>
 <br />
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-05-memory-dark.png" alt="学习记忆库（夜间星月主题）" width="100%" />
+      <img src="./docs/screenshots/desktop-10-concept-card.png" alt="新词 15 秒概念卡" width="100%" />
       <br />
-      <strong>舒芊学习记忆库</strong>：自动追踪「已稳固掌握」与「模糊/易错」知识点，支持手动补充并一键跳回原题现场。
+      <strong>新词 15 秒概念卡</strong>：用「三句白话 + 结构图 + 前置铺垫」快速拆解陌生术语，随时转入深度探索。
     </td>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-06-import-modal.png" alt="收录新学习资料" width="100%" />
+      <img src="./docs/screenshots/desktop-11-lan-sync.png" alt="局域网 Wi-Fi 双端同步" width="100%" />
       <br />
-      <strong>多格式资料收录</strong>：批量拖拽试卷照片、PDF、Word 与源码，支持视觉大模型优先 + 本地离线 OCR 兜底。
+      <strong>局域网 Wi-Fi 双端同步</strong>：100% 本地内网直连扫码合并电脑与手机数据，零云端中转、密钥同步默认关闭。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="./docs/screenshots/desktop-07-themes.png" alt="外观与字体定制" width="100%" />
+      <img src="./docs/screenshots/desktop-12-question-crop.png" alt="拍照单题手动框选裁剪" width="100%" />
       <br />
-      <strong>双风格与 8 套日/夜主题</strong>：在「经典手账风」与「清爽留白风」间自由切换，支持 8 套主题、8 款护眼字体及透光/字重微调。
+      <strong>拍照单题手动裁剪</strong>：上传试卷照片后自由框选单道题精准识别，节省 Token 并减少干扰。
     </td>
     <td width="50%" valign="top">
       <img src="./docs/screenshots/desktop-08-api-settings.png" alt="AI 与语音接口配置" width="100%" />
@@ -151,31 +151,31 @@
       <sub><strong>书桌主页</strong> · 资料进度、错题讲义与今日待温习</sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-02-explore.jpg" alt="移动端自由探索" width="100%" />
+      <img src="./docs/screenshots/mobile-02-study-room.jpg" alt="移动端苏格拉底伴学室" width="100%" />
       <br />
-      <sub><strong>自由探索</strong> · 四大模式与全局知识地图入口</sub>
+      <sub><strong>苏格拉底伴学室</strong> · 锁定原题、公式白板与快捷追问胶囊</sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-03-explore-reading.jpg" alt="移动端伴学精读与自定义壁纸" width="100%" />
+      <img src="./docs/screenshots/mobile-03-explore.jpg" alt="移动端自由探索" width="100%" />
       <br />
-      <sub><strong>伴学精读（自定义壁纸）</strong> · 多色高亮、来源考据与侧栏追问</sub>
+      <sub><strong>自由探索</strong> · 四大模式与全局知识地图入口</sub>
     </td>
   </tr>
   <tr>
     <td width="33%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-04-chat.jpg" alt="移动端舒芊对话" width="100%" />
+      <img src="./docs/screenshots/mobile-04-explore-reading.jpg" alt="移动端伴学精读与自定义壁纸" width="100%" />
+      <br />
+      <sub><strong>伴学精读（自定义壁纸）</strong> · 多色高亮、来源考据与侧栏追问</sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="./docs/screenshots/mobile-05-chat.jpg" alt="移动端舒芊对话" width="100%" />
       <br />
       <sub><strong>舒芊对话</strong> · 多文档与截图随口共析</sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-05-memory.jpg" alt="移动端学习记忆库" width="100%" />
+      <img src="./docs/screenshots/mobile-06-memory.jpg" alt="移动端学习记忆库" width="100%" />
       <br />
       <sub><strong>学习记忆库</strong> · 静默追踪已掌握与易错知识点</sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="./docs/screenshots/mobile-06-themes.jpg" alt="移动端主题与字体设置" width="100%" />
-      <br />
-      <sub><strong>主题与字体</strong> · 8 套日夜动态画卷与护眼字体</sub>
     </td>
   </tr>
 </table>
@@ -201,13 +201,13 @@ flowchart LR
 
 ## 核心特性
 
-1. **五栏清晰架构、快捷键与全库检索**：按「**书桌 | 自由探索 | 对话 | 思维模型 | 设置**」组织完整学习流程；桌面端支持 `Ctrl/Cmd + K` 全局搜索与伴学室快捷键（`←/→` 翻步、`Esc`、`/`），移动端支持分层返回手势与紧凑单行输入舱。
-2. **多格式收录、单题裁剪与错题聚合讲义（书桌）**：支持批量上传试卷照片、PDF、Word（`.docx`）、代码与纯文本，拍照/传图时支持**手动框选单题裁剪**；视觉大模型优先、本地免费离线 OCR（`tesseract.js`）兜底，后台自动切题并生成整卷体检报告，并可跨资料一键聚合薄弱错题导出 Markdown 或 A4 可打印讲义。
-3. **原题锁定 + 步进白板 + 划词并行追问（伴学室）**：讲题时原题固定对照并高亮当前条件；先做简短摸底以匹配起点，每回合只推进一个微步并配可翻页 SVG 图解，遇到陌生词随时划选，在右侧弹出独立概念小卡而不打断主线。
-4. **自由探索（系统路线 · 概念漫游 · 15 秒概念卡 · 全局知识地图）**：围绕任意陌生主题生成横向系统学习路线、自由漫游足迹树或 **15 秒新词概念卡**，支持直接贴入网页链接抓取正文共读、学术来源考据，并可在**全局知识地图**中一览所有探索与思维模型的跨领域关联。
-5. **舒芊对话（多文档/多图/网页共读 + 顺着问）**：支持在对话中同时上传多份文档、图片或网页文章协同提问，流式输出结束后自动给出「顺着问」追问胶囊；支持可见学习记忆胶囊与纯聊切换，聊到值得深挖的主题可一键转入自由探索。
-6. **费曼复述、记忆曲线温习与局域网扫码同步**：费曼复述对照画模型沉淀进思维模型库，内置 **SM-2 记忆曲线到期温习提醒与打卡**、可见记忆回溯胶囊与一键回跳原题；支持一键导出干净的 Markdown、跨设备 `.json` 备份，以及 **100% 本地局域网 Wi-Fi 扫码双向同步**（纯内网直连、零云端中转、自动隔离本地密钥）。
-7. **30 秒新手引导与高度可定制的护眼界面**：内置 30 秒零门槛免费/本地模型快捷配置引导与温和的版本更新检查；提供「经典手账风」与「清爽留白风」双布局、8 套日/夜主题、8 款护眼字体、自定义壁纸与 0%～100% 线性卡片透光微调。
+1. **五栏清晰架构、快捷键与全库检索**：按「**书桌 | 自由探索 | 对话 | 思维模型 | 设置**」组织完整学习流程；桌面端支持 `Ctrl/Cmd + K` 全局搜索与伴学室快捷键（`←/→` 翻步、`Esc`、`/`），移动端支持分层返回手势、4 胶囊伴学工具栏与紧凑单行输入舱。
+2. **多格式收录、单题裁剪与错题聚合讲义（书桌）**：支持批量上传试卷照片、PDF、Word（`.docx`）、代码与纯文本，拍照/传图支持**手动框选单题裁剪**；视觉大模型优先、本地离线 OCR（`tesseract.js`）兜底，后台自动切题并生成整卷体检报告，并可跨资料一键聚合薄弱错题导出 Markdown 或 A4 可打印讲义。
+3. **原题锁定 + 步进白板 + 阶段复盘与整卷综合验收（伴学室）**：讲题时原题固定对照并高亮当前条件；先做简短摸底以匹配起点，每回合微步推进配可翻页 SVG 图解，遇陌生词随时划选弹出侧栏小卡；支持**阶段穿插小复盘**与学完后的**全卷交错综合验收**，真正检验迁移掌握度。
+4. **自由探索（自适应共创路线 · 概念漫游 · 15 秒概念卡 · 全局知识地图）**：围绕任意陌生主题经 3～4 轮自适应摸底生成系统学习路线、自由漫游足迹树或 **15 秒新词概念卡**，支持网页链接抓取正文共读与学术来源考据；新版**全局知识地图**支持「智能归类整理」、领域筛选与滚轮细节缩放。
+5. **舒芊对话（多文档/多图/网页共读 + 顺着问）**：支持同时上传多份文档、图片或网页文章协同提问，流式输出结束后自动给出「顺着问」追问胶囊；支持可见学习记忆胶囊（支持原地纠错与重讲）与纯聊切换，聊到值得深挖的主题可一键转入自由探索。
+6. **费曼复述补漏、3 分钟每日抽查与局域网扫码同步**：费曼复述对照画模型并提供精准补漏闭环，思维模型库内置 **SM-2 记忆曲线温习打卡** 与 **3 分钟每日抽查**，学习记忆支持防静默覆盖锁定、撤销提示与一键回跳原题；支持干净 Markdown 导出、跨设备 `.json` 备份及 **100% 本地局域网 Wi-Fi 扫码双向同步**。
+7. **安全加固与高度可定制的护眼界面**：桌面端采用 `safeStorage` 操作系统级密钥加密、SVG 安全消毒与 SSRF 防护；设置页支持 5 分区实时搜索与 30 秒免费/本地模型新手引导；提供经典手账 / 清爽留白双布局、8 套日/夜动态画卷主题、圆形扩散流畅切换、8 款护眼字体及自定义壁纸与线性磨砂透光微调。
 
 ---
 

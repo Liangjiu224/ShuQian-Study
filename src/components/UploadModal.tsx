@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AutoGrowField } from './AutoGrowField';
 import { QuestionCropModal } from './QuestionCropModal';
+import { useAnimatedPresence } from './useAnimatedPresence';
 import {
   CheckCircle2,
   ChevronDown,
@@ -35,6 +36,9 @@ interface StagedFile {
   previewUrl?: string;
   cropped?: boolean;
 }
+
+const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_TOTAL_UPLOAD_BYTES = 60 * 1024 * 1024;
 
 function isImageFile(name: string, mime: string): boolean {
   return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(name);
@@ -74,6 +78,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const readVersion = useRef(0);
+  const stagedFilesRef = useRef(stagedFiles);
+  stagedFilesRef.current = stagedFiles;
+  const croppingSrcRef = useRef(croppingSrc);
+  croppingSrcRef.current = croppingSrc;
   const [fileError, setFileError] = useState('');
 
   const revokeUrls = (list: StagedFile[]) => {
@@ -84,22 +92,21 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   useEffect(() => {
     return () => {
-      if (croppingSrc) URL.revokeObjectURL(croppingSrc);
+      revokeUrls(stagedFilesRef.current);
+      if (croppingSrcRef.current) URL.revokeObjectURL(croppingSrcRef.current);
     };
-  }, [croppingSrc]);
+  }, []);
 
   const resetAndClose = () => {
     readVersion.current++;
     setFileError('');
     setCroppingIdx(null);
-    if (croppingSrc) {
-      URL.revokeObjectURL(croppingSrc);
+    if (croppingSrcRef.current) {
+      URL.revokeObjectURL(croppingSrcRef.current);
       setCroppingSrc(null);
     }
-    setStagedFiles((prev) => {
-      revokeUrls(prev);
-      return [];
-    });
+    revokeUrls(stagedFilesRef.current);
+    setStagedFiles([]);
     setPasteTitle('');
     setPasteText('');
     setUserNote('');
@@ -107,8 +114,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   useBackLayer(open, resetAndClose, 40);
+  const modalPresence = useAnimatedPresence(open, '--motion-modal-ms', 260);
 
-  if (!open) return null;
+  if (!modalPresence.mounted) return null;
 
   const hasVision =
     db.settings.visionProvider.enabled &&
@@ -118,9 +126,37 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const picked = Array.from(files).slice(0, 12);
+    const pickedRaw = Array.from(files).slice(0, 12);
+    const prev = stagedFilesRef.current;
+    let runningBytes = prev.reduce((sum, f) => sum + (f.size || 0), 0);
+    const skippedOversize: string[] = [];
+    const picked: File[] = [];
+    for (const file of pickedRaw) {
+      if (file.size > MAX_SINGLE_FILE_BYTES) {
+        skippedOversize.push(`${file.name}（${formatBytes(file.size)}，单文件上限 25 MB）`);
+        continue;
+      }
+      if (runningBytes + file.size > MAX_TOTAL_UPLOAD_BYTES) {
+        skippedOversize.push(`${file.name}（超出单次总体积上限 60 MB）`);
+        continue;
+      }
+      runningBytes += file.size;
+      picked.push(file);
+    }
+
+    if (picked.length === 0) {
+      if (skippedOversize.length > 0) {
+        setFileError(`以下文件超过体积限制已跳过：${skippedOversize.join('、')}`);
+      }
+      return;
+    }
+
     const version = ++readVersion.current;
-    setFileError('');
+    setFileError(
+      skippedOversize.length > 0
+        ? `部分超大文件已跳过：${skippedOversize.join('、')}`
+        : ''
+    );
     try {
       const loaded = await Promise.all(
         picked.map(async (file) => {
@@ -140,19 +176,25 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           };
         })
       );
-      if (version !== readVersion.current) return;
-      setStagedFiles((prev) => {
-        const seen = new Set(prev.map((f) => `${f.name}::${f.size}`));
-        const merged = [...prev];
-        for (const item of loaded) {
-          const sig = `${item.name}::${item.size}`;
-          if (!seen.has(sig) && merged.length < 12) {
-            seen.add(sig);
-            merged.push(item);
-          }
+      if (version !== readVersion.current) {
+        revokeUrls(loaded);
+        return;
+      }
+      const current = stagedFilesRef.current;
+      const seen = new Set(current.map((f) => `${f.name}::${f.size}`));
+      const accepted: StagedFile[] = [];
+      for (const item of loaded) {
+        const sig = `${item.name}::${item.size}`;
+        if (!seen.has(sig) && current.length + accepted.length < 12) {
+          seen.add(sig);
+          accepted.push(item);
+        } else if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
         }
-        return merged;
-      });
+      }
+      if (accepted.length > 0) {
+        setStagedFiles((cur) => [...cur, ...accepted].slice(0, 12));
+      }
     } catch {
       if (version === readVersion.current) setFileError('读取文件失败，请确认文件仍可访问后重试。');
     }
@@ -170,11 +212,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   const removeStagedFile = (idx: number) => {
-    setStagedFiles((prev) => {
-      const target = prev[idx];
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((_, i) => i !== idx);
-    });
+    const target = stagedFilesRef.current[idx];
+    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    setStagedFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const openCropForFile = (idx: number) => {
@@ -225,7 +265,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   return (
-    <div className="wl-modal-backdrop" onClick={resetAndClose}>
+    <div
+      className="wl-modal-backdrop"
+      data-motion-state={modalPresence.state}
+      onClick={resetAndClose}
+    >
       <div className="wl-modal" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
         <div className="wl-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
@@ -567,26 +611,29 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           }
         }}
         onConfirm={({ arrayBuffer, mime, size }) => {
-          if (croppingIdx !== null) {
+          const targetIdx = croppingIdx;
+          if (targetIdx !== null) {
+            const oldItem = stagedFilesRef.current[targetIdx];
+            if (oldItem?.previewUrl) URL.revokeObjectURL(oldItem.previewUrl);
+            const nextPreview = URL.createObjectURL(new Blob([arrayBuffer], { type: mime }));
             setStagedFiles((prev) =>
-              prev.map((item, i) => {
-                if (i !== croppingIdx) return item;
-                if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-                const nextPreview = URL.createObjectURL(new Blob([arrayBuffer], { type: mime }));
-                return {
-                  ...item,
-                  arrayBuffer,
-                  mime,
-                  size,
-                  previewUrl: nextPreview,
-                  cropped: true,
-                };
-              })
+              prev.map((item, i) =>
+                i === targetIdx
+                  ? {
+                      ...item,
+                      arrayBuffer,
+                      mime,
+                      size,
+                      previewUrl: nextPreview,
+                      cropped: true,
+                    }
+                  : item
+              )
             );
           }
           setCroppingIdx(null);
-          if (croppingSrc) {
-            URL.revokeObjectURL(croppingSrc);
+          if (croppingSrcRef.current) {
+            URL.revokeObjectURL(croppingSrcRef.current);
             setCroppingSrc(null);
           }
         }}

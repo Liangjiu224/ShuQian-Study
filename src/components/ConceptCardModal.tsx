@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
@@ -12,6 +12,7 @@ import {
   Zap,
 } from './ShuQianIcons';
 import { MathInline } from './RichBlock';
+import { useAnimatedPresence } from './useAnimatedPresence';
 import { sanitizeTeachingSvg } from '../core/ai/svg-sanitizer';
 import { createId } from '../core/ingest/queue';
 import { useBackLayer } from '../core/navigation/back-stack';
@@ -82,8 +83,10 @@ export const ConceptCardModal: React.FC<ConceptCardModalProps> = ({
         setError((err as Error)?.message || '生成概念卡失败，请重试。');
       }
     } finally {
-      if (abortRef.current === ctrl) abortRef.current = null;
-      setLoading(false);
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -103,7 +106,14 @@ export const ConceptCardModal: React.FC<ConceptCardModalProps> = ({
     }
   }, [open, initialTerm]);
 
-  if (!open || typeof document === 'undefined') return null;
+  const safeCardSvg = useMemo(
+    () => (card?.svg ? sanitizeTeachingSvg(card.svg) : ''),
+    [card?.svg]
+  );
+
+  const modalPresence = useAnimatedPresence(open, '--motion-modal-ms', 260);
+
+  if (!modalPresence.mounted || typeof document === 'undefined') return null;
 
   const isSaved = Boolean(card && savedTerm === card.term);
 
@@ -126,6 +136,7 @@ export const ConceptCardModal: React.FC<ConceptCardModalProps> = ({
   return createPortal(
     <div
       className="wl-modal-backdrop"
+      data-motion-state={modalPresence.state}
       style={{ zIndex: 124 }}
       role="dialog"
       aria-modal="true"
@@ -260,12 +271,12 @@ export const ConceptCardModal: React.FC<ConceptCardModalProps> = ({
                 ))}
               </div>
 
-              {card.svg && (
+              {safeCardSvg && (
                 <div
                   className="wl-svg-stage wl-concept-svg-box"
                   role="img"
                   aria-label={`${card.term} 结构图`}
-                  dangerouslySetInnerHTML={{ __html: sanitizeTeachingSvg(card.svg) }}
+                  dangerouslySetInnerHTML={{ __html: safeCardSvg }}
                 />
               )}
 

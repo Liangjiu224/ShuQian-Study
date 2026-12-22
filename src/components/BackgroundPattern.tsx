@@ -1,6 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { getActiveThemePreset, normalizeAppearance } from '../core/theme/themes';
-import { AppearanceSettings } from '../core/types';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import {
+  advanceDualWallpaperSlots,
+  commitDualWallpaperSlot,
+  createInitialDualWallpaperState,
+  DualWallpaperSlotState,
+  getActiveThemePreset,
+  isPortraitMobileViewport,
+  normalizeAppearance,
+  preloadAndDecodeWallpaper,
+  registerWallpaperUnderlayPreparer,
+  sanitizeCustomBgDataUrl,
+} from '../core/theme/themes';
+import { AppearanceSettings, ThemePresetId } from '../core/types';
 
 interface BackgroundPatternProps {
   appearance: AppearanceSettings;
@@ -547,8 +559,8 @@ function renderAmbientFx(themeId: string): React.ReactNode {
 
 /**
  * Renders ShuQian's layered background canvas:
- * 1. Smooth dual-layer cross-fade between wallpapers
- * 2. Living GPU-composited theme SVG scenes (swaying ginkgo boughs, undulating swimming blue whale, etc.)
+ * 1. Permanent A/B dual-slot wallpapers with GPU pre-decode before cross-fade (zero key unmount flicker)
+ * 2. Living GPU-composited theme SVG scenes with smooth cross-dissolve on theme switch
  * 3. Instant Dynamic / Static toggle (`appearance.ambientMotion`) + automatic calm dimming in StudyRoom
  */
 export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
@@ -557,11 +569,8 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
 }) => {
   const effective = normalizeAppearance(appearance);
   const preset = getActiveThemePreset(effective.themeId);
-  const customImage = (effective.customBgDataUrl || '').trim();
-  const [isPortraitMobile, setIsPortraitMobile] = useState(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return window.matchMedia('(max-width: 900px) and (orientation: portrait)').matches;
-  });
+  const customImage = sanitizeCustomBgDataUrl(effective.customBgDataUrl);
+  const [isPortraitMobile, setIsPortraitMobile] = useState(() => isPortraitMobileViewport());
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -578,24 +587,293 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       : ((isPortraitMobile ? preset?.mobileBgImage : undefined) || preset?.bgImage || '');
   const showFx = effective.ambientMotion !== false;
 
-  const [displayImage, setDisplayImage] = useState(activeImage);
-  const [prevImage, setPrevImage] = useState('');
-  const [fadeNonce, setFadeNonce] = useState(0);
-  const lastImageRef = useRef(activeImage);
+  const [slots, setSlots] = useState<DualWallpaperSlotState>(() =>
+    createInitialDualWallpaperState(activeImage)
+  );
+  const [outgoingFading, setOutgoingFading] = useState(false);
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  const slotARef = useRef<HTMLImageElement | null>(null);
+  const slotBRef = useRef<HTMLImageElement | null>(null);
+  const targetImageRef = useRef(activeImage);
+  const preparedUnderlayUrlRef = useRef('');
+  const reqIdRef = useRef(0);
+  const commitTimerRef = useRef<number | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
+
+  const [fxThemes, setFxThemes] = useState<{ current: ThemePresetId; outgoing: ThemePresetId | null }>({
+    current: effective.themeId,
+    outgoing: null,
+  });
+  const fxTimerRef = useRef<number | null>(null);
+
+  const vtActive = typeof document !== 'undefined' && document.documentElement.dataset.themeVt === '1';
+
+  // Register live DOM underlay pre-mounter so runThemeSwitchTransition guarantees the next <img>
+  // is GPU-decoded and rasterized underneath the opaque current slot BEFORE palette tokens flip.
+  useEffect(() => {
+    const prepareUnderlay = async (nextUrl: string, timeoutMs = 450): Promise<void> => {
+      if (!nextUrl) return;
+      const cur = slotsRef.current;
+      const curActiveUrl = cur.activeSlot === 'a' ? cur.slotA : cur.slotB;
+      if (curActiveUrl === nextUrl && !cur.fadingSlot) {
+        preparedUnderlayUrlRef.current = nextUrl;
+        return;
+      }
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      const baseState = cur.fadingSlot ? commitDualWallpaperSlot(cur) : cur;
+      const nextState = advanceDualWallpaperSlots(baseState, nextUrl, { immediate: false });
+      flushSync(() => {
+        setOutgoingFading(false);
+        setSlots(nextState);
+      });
+      if (!nextState.fadingSlot) {
+        preparedUnderlayUrlRef.current = nextUrl;
+        return;
+      }
+      const incomingSlot = nextState.fadingSlot;
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, Math.max(80, timeoutMs));
+        requestAnimationFrame(() => {
+          const imgEl = incomingSlot === 'a' ? slotARef.current : slotBRef.current;
+          const waitImg = async () => {
+            if (!imgEl) return;
+            if (!imgEl.complete) {
+              await new Promise<void>((r) => {
+                const onEnd = () => r();
+                imgEl.addEventListener('load', onEnd, { once: true });
+                imgEl.addEventListener('error', onEnd, { once: true });
+                window.setTimeout(onEnd, Math.max(80, timeoutMs - 40));
+              });
+            }
+            if (typeof imgEl.decode === 'function') {
+              await imgEl.decode().catch(() => {});
+            }
+          };
+          void waitImg().then(() => {
+            requestAnimationFrame(() => finish());
+          });
+        });
+      });
+      preparedUnderlayUrlRef.current = nextUrl;
+    };
+
+    registerWallpaperUnderlayPreparer(prepareUnderlay);
+    return () => {
+      registerWallpaperUnderlayPreparer(null);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (effective.themeId === fxThemes.current && (!vtActive || !fxThemes.outgoing)) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (!showFx || vtActive || reduced) {
+      if (fxTimerRef.current !== null) {
+        window.clearTimeout(fxTimerRef.current);
+        fxTimerRef.current = null;
+      }
+      setFxThemes({ current: effective.themeId, outgoing: null });
+      return;
+    }
+    const prevTheme = fxThemes.current;
+    setFxThemes({ current: effective.themeId, outgoing: prevTheme });
+    if (fxTimerRef.current !== null) window.clearTimeout(fxTimerRef.current);
+    fxTimerRef.current = window.setTimeout(() => {
+      fxTimerRef.current = null;
+      setFxThemes((s) => ({ ...s, outgoing: null }));
+    }, 390);
+  }, [effective.themeId, showFx, vtActive, fxThemes.current, fxThemes.outgoing]);
+
+  useLayoutEffect(() => {
+    if (activeImage === targetImageRef.current && (!vtActive || !slotsRef.current.fadingSlot)) {
+      return;
+    }
+    targetImageRef.current = activeImage;
+    const reqId = ++reqIdRef.current;
+
+    const clearPendingTimers = () => {
+      if (commitTimerRef.current !== null) {
+        window.clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      if (raf1Ref.current !== null) {
+        cancelAnimationFrame(raf1Ref.current);
+        raf1Ref.current = null;
+      }
+      if (raf2Ref.current !== null) {
+        cancelAnimationFrame(raf2Ref.current);
+        raf2Ref.current = null;
+      }
+    };
+    clearPendingTimers();
+
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const immediate = !showFx || vtActive || reduced || !activeImage;
+
+    if (immediate) {
+      if (activeImage) void preloadAndDecodeWallpaper(activeImage, 300);
+      preparedUnderlayUrlRef.current = '';
+      setOutgoingFading(false);
+      setSlots((prev) => {
+        if (vtActive) {
+          // If the target wallpaper was already pre-mounted & GPU-decoded in the underlay slot,
+          // promote that exact DOM slot directly so Chromium snapshots its live texture on frame 0!
+          const underlayUrl = prev.fadingSlot === 'a' ? prev.slotA : prev.fadingSlot === 'b' ? prev.slotB : '';
+          if (prev.fadingSlot && underlayUrl === activeImage) {
+            return commitDualWallpaperSlot(prev);
+          }
+          return {
+            activeSlot: prev.activeSlot,
+            slotA: prev.activeSlot === 'a' ? activeImage : '',
+            slotB: prev.activeSlot === 'b' ? activeImage : '',
+            fadingSlot: null,
+          };
+        }
+        return advanceDualWallpaperSlots(prev, activeImage, { immediate: true });
+      });
+      return;
+    }
+
+    // Fast zero-tear path: target <img> was ALREADY pre-mounted & GPU-decoded in the underlay slot!
+    // Start the pure GPU 260ms opacity fade-out on the outgoing top slot immediately on frame 0.
+    const curSlots = slotsRef.current;
+    const preMountedUrl =
+      curSlots.fadingSlot === 'a' ? curSlots.slotA : curSlots.fadingSlot === 'b' ? curSlots.slotB : '';
+    if (curSlots.fadingSlot && preMountedUrl === activeImage && preparedUnderlayUrlRef.current === activeImage) {
+      preparedUnderlayUrlRef.current = '';
+      setOutgoingFading(true);
+      commitTimerRef.current = window.setTimeout(() => {
+        commitTimerRef.current = null;
+        if (reqId !== reqIdRef.current) return;
+        setOutgoingFading(false);
+        setSlots((cur) => commitDualWallpaperSlot(cur));
+      }, 280);
+      return () => {
+        clearPendingTimers();
+      };
+    }
+
+    // Standard top-layer fade-out fallback (when triggered outside runThemeSwitchTransition):
+    // Mount new real <img> underneath (z-index: 1, full target opacity), verify decode & paint,
+    // then fade ONLY the old top <img> (z-index: 2) from target -> 0 (zero paper bleed-through).
+    void preloadAndDecodeWallpaper(activeImage, 500).then(() => {
+      if (reqId !== reqIdRef.current) return;
+      const baseState = slotsRef.current.fadingSlot
+        ? commitDualWallpaperSlot(slotsRef.current)
+        : slotsRef.current;
+      const nextState = advanceDualWallpaperSlots(baseState, activeImage, { immediate: false });
+      setOutgoingFading(false);
+      setSlots(nextState);
+
+      if (!nextState.fadingSlot) return;
+      const incomingSlot = nextState.fadingSlot;
+
+      raf1Ref.current = requestAnimationFrame(() => {
+        raf1Ref.current = null;
+        if (reqId !== reqIdRef.current) return;
+        const imgEl = incomingSlot === 'a' ? slotARef.current : slotBRef.current;
+        const waitReady = async () => {
+          if (!imgEl) return;
+          if (!imgEl.complete) {
+            await new Promise<void>((resolve) => {
+              const done = () => resolve();
+              imgEl.addEventListener('load', done, { once: true });
+              imgEl.addEventListener('error', done, { once: true });
+              window.setTimeout(done, 250);
+            });
+          }
+          if (typeof imgEl.decode === 'function') {
+            await imgEl.decode().catch(() => {});
+          }
+        };
+        void waitReady().then(() => {
+          if (reqId !== reqIdRef.current) return;
+          raf2Ref.current = requestAnimationFrame(() => {
+            raf2Ref.current = null;
+            if (reqId !== reqIdRef.current) return;
+            setOutgoingFading(true);
+            commitTimerRef.current = window.setTimeout(() => {
+              commitTimerRef.current = null;
+              if (reqId !== reqIdRef.current) return;
+              setOutgoingFading(false);
+              setSlots((cur) => commitDualWallpaperSlot(cur));
+            }, 280);
+          });
+        });
+      });
+    });
+
+    return () => {
+      clearPendingTimers();
+    };
+  }, [activeImage, showFx, vtActive]);
 
   useEffect(() => {
-    if (activeImage === lastImageRef.current) return;
-    const outgoing = lastImageRef.current;
-    lastImageRef.current = activeImage;
-    setPrevImage(outgoing);
-    setDisplayImage(activeImage);
-    setFadeNonce((n) => n + 1);
+    return () => {
+      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+      if (fxTimerRef.current !== null) window.clearTimeout(fxTimerRef.current);
+      if (raf1Ref.current !== null) cancelAnimationFrame(raf1Ref.current);
+      if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
+    };
+  }, []);
 
-    const timer = window.setTimeout(() => {
-      setPrevImage('');
-    }, 680);
-    return () => window.clearTimeout(timer);
-  }, [activeImage]);
+  // Under active View Transition, promote the pre-mounted underlay slot synchronously inside flushSync
+  // so Chromium's new-state snapshot captures the already-decoded GPU texture on frame 0.
+  const currentActiveUrl = slots.activeSlot === 'a' ? slots.slotA : slots.slotB;
+  const underlayUrl = slots.fadingSlot === 'a' ? slots.slotA : slots.fadingSlot === 'b' ? slots.slotB : '';
+  const syncVtSlot = vtActive && (activeImage !== currentActiveUrl || slots.fadingSlot !== null);
+  const renderSlots: DualWallpaperSlotState = syncVtSlot
+    ? slots.fadingSlot && underlayUrl === activeImage
+      ? commitDualWallpaperSlot(slots)
+      : {
+          activeSlot: slots.activeSlot,
+          slotA: slots.activeSlot === 'a' ? activeImage : '',
+          slotB: slots.activeSlot === 'b' ? activeImage : '',
+          fadingSlot: null,
+        }
+    : slots;
+  const renderOutgoingFading = syncVtSlot ? false : outgoingFading;
+  const renderFxCurrent = vtActive ? effective.themeId : fxThemes.current;
+  const renderFxOutgoing = vtActive ? null : fxThemes.outgoing;
+
+  const getSlotRenderInfo = (slotId: 'a' | 'b') => {
+    const url = slotId === 'a' ? renderSlots.slotA : renderSlots.slotB;
+    const hasFading = Boolean(renderSlots.fadingSlot);
+    const isActive = renderSlots.activeSlot === slotId && Boolean(url);
+    const isUnderlay = renderSlots.fadingSlot === slotId && Boolean(url);
+    const roleClass = isUnderlay
+      ? 'is-slot-underlay'
+      : isActive
+        ? hasFading
+          ? renderOutgoingFading
+            ? 'is-slot-fading-out'
+            : 'is-slot-top-hold'
+          : 'is-slot-base'
+        : 'is-slot-hidden';
+    return {
+      url,
+      className: `wl-bg-photo ${showFx ? 'is-living-photo' : ''} ${roleClass}`,
+    };
+  };
+
+  const slotAInfo = getSlotRenderInfo('a');
+  const slotBInfo = getSlotRenderInfo('b');
+  const hasAnyImage = Boolean(renderSlots.slotA || renderSlots.slotB);
 
   return (
     <div
@@ -604,28 +882,45 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       data-bg-motion={showFx ? 'dynamic' : 'static'}
       aria-hidden="true"
     >
-      {!displayImage && <div className="wl-bg-dot-grid" />}
-      {prevImage && (
-        <div
-          key={`prev-${fadeNonce}`}
-          className="wl-bg-photo wl-bg-photo-out"
-          style={{ backgroundImage: `url("${prevImage}")` }}
+      {!hasAnyImage && <div className="wl-bg-dot-grid" />}
+      {slotAInfo.url ? (
+        <img
+          ref={slotARef}
+          data-bg-slot="a"
+          src={slotAInfo.url}
+          alt=""
+          decoding="sync"
+          draggable={false}
+          className={slotAInfo.className}
         />
-      )}
-      {displayImage && (
-        <div
-          key={`curr-${fadeNonce}`}
-          className={`wl-bg-photo ${showFx ? 'is-living-photo' : ''} ${fadeNonce > 0 && prevImage !== displayImage ? 'wl-bg-photo-in' : ''}`}
-          style={{ backgroundImage: `url("${displayImage}")` }}
+      ) : null}
+      {slotBInfo.url ? (
+        <img
+          ref={slotBRef}
+          data-bg-slot="b"
+          src={slotBInfo.url}
+          alt=""
+          decoding="sync"
+          draggable={false}
+          className={slotBInfo.className}
         />
-      )}
-      {(displayImage || prevImage) && <div className="wl-bg-veil" />}
+      ) : null}
+      {hasAnyImage && <div className="wl-bg-veil" />}
       <div className="wl-bg-grain" />
       {showFx && <div className="wl-bg-atmosphere" />}
-      {showFx && effective.themeId !== 'custom' && renderLivingScene(effective.themeId)}
+      {showFx && renderFxOutgoing && (
+        <div key={`scene-out-${renderFxOutgoing}`} className="wl-scene-fx-stage is-exiting">
+          {renderFxOutgoing !== 'custom' && renderLivingScene(renderFxOutgoing)}
+          <div className="wl-ambient-fx">{renderAmbientFx(renderFxOutgoing)}</div>
+        </div>
+      )}
       {showFx && (
-        <div key={`fx-${effective.themeId}`} className="wl-ambient-fx">
-          {renderAmbientFx(effective.themeId)}
+        <div
+          key={`scene-in-${renderFxCurrent}`}
+          className={`wl-scene-fx-stage ${renderFxOutgoing ? 'is-entering' : ''}`}
+        >
+          {renderFxCurrent !== 'custom' && renderLivingScene(renderFxCurrent)}
+          <div className="wl-ambient-fx">{renderAmbientFx(renderFxCurrent)}</div>
         </div>
       )}
     </div>

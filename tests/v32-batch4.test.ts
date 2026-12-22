@@ -99,10 +99,12 @@ describe('v3.2.0 Batch 4 — 15s concept card, web URL reader & global knowledge
     ];
 
     const graph = buildGlobalKnowledgeGraph(explorations, models);
-    expect(graph.domains).toEqual(['AI 工程', '经济学']);
+    expect(graph.domains).toEqual(['计算机与网络', '经管与社会']);
     expect(graph.nodes.filter((n) => n.kind === 'domain')).toHaveLength(2);
     expect(graph.nodes.filter((n) => n.kind === 'explore')).toHaveLength(2);
     expect(graph.nodes.filter((n) => n.kind === 'model')).toHaveLength(1);
+    const aiExp = graph.nodes.find((n) => n.id === 'exp_exp1');
+    expect(aiExp?.subTags).toContain('AI 工程');
     // Cross-link between model m1 and exploration exp1 exists
     expect(graph.edges.some((e) => e.from === 'mod_m1' && e.to === 'exp_exp1')).toBe(true);
   });

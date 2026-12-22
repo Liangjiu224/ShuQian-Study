@@ -1,10 +1,21 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, session, shell } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { registerNetProxyIpc, safeFetchExternalArticle } from './http-proxy';
 import { LocalTtsManager, LocalTtsPackId } from './local-tts';
 import { LanSyncServer } from './lan-sync-server';
+import { createElectronSecretBackend, decryptStoreSecrets, encryptStoreSecrets } from './secret-store';
+import {
+  pruneMediaBlobsAsync,
+  readMediaBlobAsync,
+  writeFileAtomicAsync,
+  writeFileAtomicSync,
+  writeMediaBlobAsync,
+  writeMediaBlobSync,
+} from './store-io';
 
 const STORE_FILENAME = 'warmlamp-data.json';
 const DATA_DIR_CONFIG = 'data-dir.json';
@@ -151,17 +162,25 @@ function getStoreFilePath(): string {
   return path.join(dir, STORE_FILENAME);
 }
 
-function writeStore(json: string) {
-  let tmpPath: string | undefined;
+const secretBackend = createElectronSecretBackend(safeStorage);
+
+async function writeStoreAsync(json: string): Promise<{ ok: boolean; error?: string }> {
   try {
+    const encryptedJson = encryptStoreSecrets(json, secretBackend);
     const filePath = getStoreFilePath();
-    tmpPath = filePath + '.' + process.pid + '.tmp';
-    fs.writeFileSync(tmpPath, json, { encoding: 'utf8', mode: 0o600, flush: true });
-    fs.renameSync(tmpPath, filePath);
+    await writeFileAtomicAsync(filePath, encryptedJson, { mode: 0o600, maxRetries: 5, retryBaseMs: 35 });
     return { ok: true };
   } catch (err) {
-    // Keep the original error even when permissions also prevent temporary-file cleanup.
-    try { if (tmpPath) fs.rmSync(tmpPath, { force: true }); } catch { /* Retry on the next save. */ }
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+function writeStoreSync(json: string): { ok: boolean; error?: string } {
+  try {
+    const encryptedJson = encryptStoreSecrets(json, secretBackend);
+    const filePath = getStoreFilePath();
+    return writeFileAtomicSync(filePath, encryptedJson, { mode: 0o600, maxRetries: 4, retryBaseMs: 20 });
+  } catch (err) {
     return { ok: false, error: (err as Error).message };
   }
 }
@@ -183,11 +202,19 @@ function isSafeExternalHttpUrl(rawUrl: string): boolean {
 function createMainWindow(): void {
   const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   const devOrigin = isDev && process.env.VITE_DEV_SERVER_URL ? new URL(process.env.VITE_DEV_SERVER_URL).origin : null;
-  const distIndexPath = path.join(__dirname, '../dist/index.html');
+  const distIndexPath = path.resolve(__dirname, '../dist/index.html');
+  const distIndexHref = pathToFileURL(distIndexPath).href.toLowerCase();
   const isAllowedAppUrl = (url: string): boolean => {
     if (!url) return false;
-    if (devOrigin && url.startsWith(devOrigin)) return true;
-    return url.startsWith('file://') && url.toLowerCase().includes('dist/index.html');
+    try {
+      const parsed = new URL(url);
+      if (devOrigin && parsed.origin === devOrigin) return true;
+      parsed.hash = '';
+      parsed.search = '';
+      return parsed.href.toLowerCase() === distIndexHref;
+    } catch {
+      return false;
+    }
   };
   const loadAppEntry = (win: BrowserWindow | null) => {
     if (!win || win.isDestroyed()) return;
@@ -219,8 +246,7 @@ function createMainWindow(): void {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      // Allow calling user-configured third-party/public AI API endpoints without browser CORS rejection
-      webSecurity: false,
+      webSecurity: true,
     },
   });
 
@@ -289,6 +315,22 @@ function toBase64Url(buf: Buffer): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function escapeHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function timingSafeStrEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string; error?: string; canceled?: boolean }> {
   // Cancel any prior pending auth flow cleanly
   if (activeOAuthCancel) {
@@ -298,6 +340,7 @@ async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string
 
   const codeVerifier = toBase64Url(crypto.randomBytes(32));
   const codeChallenge = toBase64Url(crypto.createHash('sha256').update(codeVerifier).digest());
+  const oauthState = toBase64Url(crypto.randomBytes(16));
 
   return new Promise((resolve) => {
     let settled = false;
@@ -318,6 +361,13 @@ async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string
         if (reqUrl.pathname !== '/callback') {
           res.writeHead(404);
           res.end('Not found');
+          return;
+        }
+        const returnedState = reqUrl.searchParams.get('state') || '';
+        if (!returnedState || !timingSafeStrEqual(returnedState, oauthState)) {
+          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<meta charset="utf-8"><body style="font-family:sans-serif;padding:40px;background:#F6EFE4;color:#2D241D;"><h2>授权状态校验失败</h2><p>请回到「舒芊」重新发起授权。</p></body>');
+          finish({ ok: false, error: 'OpenRouter 授权 state 校验失败，请重新点击获取。' });
           return;
         }
         const code = reqUrl.searchParams.get('code') || '';
@@ -342,7 +392,7 @@ async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string
         if (!exchangeRes.ok || !payload.key) {
           const msg = payload?.error?.message || `密钥交换失败 (HTTP ${exchangeRes.status})`;
           res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(`<meta charset="utf-8"><body style="font-family:sans-serif;padding:40px;background:#F6EFE4;color:#2D241D;"><h2>获取密钥失败</h2><p>${msg}</p></body>`);
+          res.end(`<meta charset="utf-8"><body style="font-family:sans-serif;padding:40px;background:#F6EFE4;color:#2D241D;"><h2>获取密钥失败</h2><p>${escapeHtml(msg)}</p></body>`);
           finish({ ok: false, error: msg });
           return;
         }
@@ -352,7 +402,7 @@ async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string
           '<!doctype html><meta charset="utf-8"><title>舒芊 · 授权成功</title>' +
           '<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F6EFE4;color:#2D241D;font-family:\'Microsoft YaHei UI\',sans-serif;">' +
           '<div style="max-width:440px;padding:30px 34px;border-radius:18px;background:#FFFCF6;border:2px solid #886A4A;border-left:5px solid #B4603E;box-shadow:4px 5px 0 rgba(162,136,102,0.28);text-align:center;">' +
-          '<div style="font-size:32px;margin-bottom:8px;">🍂</div>' +
+          '<div style="margin-bottom:10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#B4603E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.4 2.4 4.8-5"/></svg></div>' +
           '<h2 style="margin:0 0 10px;font-size:20px;">授权成功！密钥已自动填回「舒芊」</h2>' +
           '<p style="margin:0;font-size:14px;color:#665749;line-height:1.7;">现在可以安全关闭此页面，回到舒芊直接开始免费伴学。</p>' +
           '</div></body>',
@@ -383,7 +433,7 @@ async function startOpenRouterPkceAuth(): Promise<{ ok: boolean; apiKey?: string
         finish({ ok: false, error: '无法获取本机回调端口' });
         return;
       }
-      const callbackUrl = `http://127.0.0.1:${addr.port}/callback`;
+      const callbackUrl = `http://127.0.0.1:${addr.port}/callback?state=${encodeURIComponent(oauthState)}`;
       const authUrl =
         `https://openrouter.ai/auth?callback_url=${encodeURIComponent(callbackUrl)}` +
         `&code_challenge=${encodeURIComponent(codeChallenge)}` +
@@ -422,20 +472,34 @@ function onReady() {
     return setCustomDataDir(result.filePaths[0]);
   });
 
-  ipcMain.handle('store:read', () => {
+  ipcMain.handle('security:key-encryption-available', () => secretBackend.isAvailable());
+
+  ipcMain.handle('store:read', async () => {
     const filePath = getStoreFilePath();
     try {
-      return fs.readFileSync(filePath, 'utf-8');
+      const raw = await fs.promises.readFile(filePath, 'utf-8');
+      return decryptStoreSecrets(raw, secretBackend);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
   });
 
-  ipcMain.handle('store:write', (_event, json: string) => writeStore(json));
+  ipcMain.handle('store:write', (_event, json: string) => writeStoreAsync(json));
   ipcMain.on('store:flush', (event, json: string) => {
-    event.returnValue = writeStore(json);
+    event.returnValue = writeStoreSync(json);
   });
+
+  ipcMain.handle('media:read', (_event, id: string) => readMediaBlobAsync(getDataDir(), String(id || '')));
+  ipcMain.handle('media:write', (_event, id: string, dataUrl: string) =>
+    writeMediaBlobAsync(getDataDir(), String(id || ''), String(dataUrl || ''))
+  );
+  ipcMain.on('media:write-sync', (event, id: string, dataUrl: string) => {
+    event.returnValue = writeMediaBlobSync(getDataDir(), String(id || ''), String(dataUrl || ''));
+  });
+  ipcMain.handle('media:prune', (_event, keepIds: string[]) =>
+    pruneMediaBlobsAsync(getDataDir(), Array.isArray(keepIds) ? keepIds : [])
+  );
 
   ipcMain.handle('files:pick', async () => {
     if (!mainWindow) return [];
@@ -478,43 +542,10 @@ function onReady() {
     }
   });
   ipcMain.handle('web:fetch-article', async (_event, rawUrl: string) => {
-    try {
-      const target = String(rawUrl || '').trim();
-      if (!isSafeExternalHttpUrl(target)) {
-        return { ok: false, error: '仅支持 http:// 或 https:// 网页链接。' };
-      }
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 14000);
-      try {
-        const res = await fetch(target, {
-          signal: ctrl.signal,
-          redirect: 'follow',
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-            Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          },
-        });
-        if (!res.ok) {
-          return { ok: false, error: `目标网页返回状态码 HTTP ${res.status}` };
-        }
-        const contentType = res.headers.get('content-type') || '';
-        const text = await res.text();
-        return {
-          ok: true,
-          html: text.slice(0, 1_800_000),
-          finalUrl: res.url || target,
-          contentType,
-        };
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (err) {
-      const msg = (err as Error)?.name === 'AbortError' ? '抓取网页超时（超过 14 秒）' : (err as Error)?.message || '抓取网页失败';
-      return { ok: false, error: msg };
-    }
+    return safeFetchExternalArticle(rawUrl);
   });
+
+  const cleanupNetProxy = registerNetProxyIpc(ipcMain, () => mainWindow?.webContents);
   ipcMain.handle('auth:openrouter-pkce', () => startOpenRouterPkceAuth());
   ipcMain.on('auth:openrouter-pkce-cancel', () => {
     if (activeOAuthCancel) {
@@ -592,6 +623,7 @@ function onReady() {
 
   app.on('before-quit', () => {
     ttsManager.unloadAll();
+    cleanupNetProxy();
     void lanSyncServer.stop();
   });
 

@@ -120,6 +120,17 @@ describe('复习计划', () => {
     expect(schedule.easeFactor).toBe(1.5);
   });
 
+  it('新卡片点 hard 时保持 reviewCount 为 0', () => {
+    const newHard = advanceReviewSchedule(undefined, 'hard', now);
+    expect(newHard).toEqual({
+      nextReviewAt: now + day,
+      intervalDays: 1,
+      easeFactor: 2.05,
+      reviewCount: 0,
+      lastReviewedAt: now,
+    });
+  });
+
   it('支持尚未创建复习计划时直接评分', () => {
     expect(advanceReviewSchedule(undefined, 'easy', now)).toEqual({
       lastReviewedAt: now, nextReviewAt: now + 3 * day, intervalDays: 3, easeFactor: 2.45, reviewCount: 1,
@@ -128,21 +139,22 @@ describe('复习计划', () => {
 });
 
 describe('到期判定与相对时间', () => {
-  const schedule = createInitialReviewSchedule(now);
+  const localBase = new Date(2026, 0, 15, 12, 0, 0).getTime();
+  const schedule = createInitialReviewSchedule(localBase);
   it('未安排复习时返回对应提示', () => {
-    expect(isDueForReview(undefined, now)).toBe(false);
-    expect(formatRelativeReview(undefined, now)).toBe('尚未安排复习');
+    expect(isDueForReview(undefined, localBase)).toBe(false);
+    expect(formatRelativeReview(undefined, localBase)).toBe('尚未安排复习');
   });
 
   it.each([
-    { remaining: day + 1, due: false, label: '2 天后温习' },
-    { remaining: 3 * day, due: false, label: '3 天后温习' },
-    { remaining: day, due: false, label: '明天温习' },
-    { remaining: 1, due: false, label: '明天温习' },
-    { remaining: 0, due: true, label: '今天该温习啦' },
-    { remaining: -day, due: true, label: '今天该温习啦' },
-  ])('还剩 $remaining 毫秒时显示「$label」', ({ remaining, due, label }) => {
-    const at = schedule.nextReviewAt - remaining;
+    { deltaDays: -3, hour: 12, due: false, label: '3 天后温习' },
+    { deltaDays: -2, hour: 12, due: false, label: '2 天后温习' },
+    { deltaDays: -1, hour: 23, due: false, label: '明天温习' },
+    { deltaDays: 0, hour: 0, due: true, label: '今天该温习啦' },
+    { deltaDays: 0, hour: 23, due: true, label: '今天该温习啦' },
+    { deltaDays: 1, hour: 12, due: true, label: '今天该温习啦' },
+  ])('按本地自然日偏差 $deltaDays 天（$hour 时）显示「$label」', ({ deltaDays, hour, due, label }) => {
+    const at = new Date(2026, 0, 16 + deltaDays, hour, 5, 0).getTime();
     expect(isDueForReview(schedule, at)).toBe(due);
     expect(formatRelativeReview(schedule, at)).toBe(label);
   });

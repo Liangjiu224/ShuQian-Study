@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SpringPillBg } from '../components/SpringPillBg';
 import {
   ArrowDown,
   ArrowLeft,
@@ -7,8 +8,10 @@ import {
   Bookmark,
   BookmarkCheck,
   BookMarked,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Compass,
   FileDown,
   Image as ImageIcon,
@@ -21,12 +24,14 @@ import {
   Zap,
 } from '../components/ShuQianIcons';
 import { AutoGrowComposer } from '../components/AutoGrowComposer';
+import { MaterialReviewModal } from '../components/MaterialReviewModal';
 import { MemoryRecallPill } from '../components/MemoryRecallPill';
 import { QuickHintsBar } from '../components/QuickHintsBar';
 import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SelectionMenuState, SelectionToolbar } from '../components/SelectionToolbar';
 import { SideBranchDrawer } from '../components/SideBranchDrawer';
 import { SmoothCollapse } from '../components/SmoothCollapse';
+import { useAnimatedPresence } from '../components/useAnimatedPresence';
 import { TurnActionBar } from '../components/TurnActionBar';
 import { TurnCheckGroup } from '../components/TurnCheckGroup';
 import { VerifyModal } from '../components/VerifyModal';
@@ -44,10 +49,16 @@ import { useBackLayer } from '../core/navigation/back-stack';
 import { triggerFileDownload } from '../core/store/backup';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
 import {
+  evaluateMilestoneTrigger,
+  getMaterialFinalReviewEligibility,
+} from '../core/pedagogy/material-review';
+import { isQuestionCompleted } from '../core/pedagogy/progress';
+import {
   buildMemoryContextWithRecall,
   deriveLocalHandoffNote,
   distillTurnMemoriesWithAi,
   extractLocalMemorySignals,
+  safeTruncateWithMath,
 } from '../core/pedagogy/memory';
 import { buildMainTeachingPrompt, buildSideBranchPrompt } from '../core/pedagogy/prompts';
 import {
@@ -67,6 +78,8 @@ import {
   CheckBlock,
   DiagnosticResult,
   HintsBlock,
+  MaterialReviewCheckpoint,
+  MaterialReviewKind,
   MentalModelCard,
   QuestionItem,
   SideBranch,
@@ -143,14 +156,70 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     }
   });
   const [handoffDismissed, setHandoffDismissed] = useState(false);
-  const [mobilePane, setMobilePane] = useState<'teach' | 'question' | 'branch'>('teach');
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'question' | 'branch'>('none');
+  const [mobileStemExpanded, setMobileStemExpanded] = useState(false);
+  const [mobileStemHeight, setMobileStemHeight] = useState(0);
+  const questionPaneRef = useRef<HTMLElement | null>(null);
+  const stemSwipeStartYRef = useRef<number | null>(null);
+  const [modeToast, setModeToast] = useState('');
+  const modeToastTimerRef = useRef<number | null>(null);
   const [activeBranchId, setActiveBranchId] = useState<string | null>(
     question.branches[0]?.id ?? null
   );
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verifyTab, setVerifyTab] = useState<'feynman' | 'quiz'>('feynman');
   const [autoGenSimilar, setAutoGenSimilar] = useState(false);
+  const [milestoneBanner, setMilestoneBanner] = useState<{
+    open: boolean;
+    completedCount: number;
+    newlyCompletedCount: number;
+    targetQuestions: QuestionItem[];
+    pendingNextQId: string | null;
+  }>({
+    open: false,
+    completedCount: 0,
+    newlyCompletedCount: 0,
+    targetQuestions: [],
+    pendingNextQId: null,
+  });
+  const [reviewModal, setReviewModal] = useState<{
+    open: boolean;
+    kind: MaterialReviewKind;
+    milestoneQuestions?: QuestionItem[];
+    initialCheckpoint?: MaterialReviewCheckpoint | null;
+    pendingNextQId?: string | null;
+  }>({
+    open: false,
+    kind: 'milestone',
+    milestoneQuestions: undefined,
+    initialCheckpoint: null,
+    pendingNextQId: null,
+  });
+  const milestoneEvery = db.settings.studyReview?.milestoneEvery ?? 4;
+  const currentQuestionCompleted = isQuestionCompleted(question);
+  const prevCompletedRef = useRef<{ qId: string; completed: boolean }>({
+    qId: question.id,
+    completed: currentQuestionCompleted,
+  });
+  const finalEligibility = useMemo(() => getMaterialFinalReviewEligibility(material), [material]);
   const [showOrigImage, setShowOrigImage] = useState(db.settings.showOriginalImageByDefault);
+
+  useEffect(() => {
+    const el = questionPaneRef.current;
+    if (!el || mobileDrawer !== 'question') {
+      setMobileStemHeight(0);
+      return;
+    }
+    const measure = () => {
+      const h = Math.round(el.getBoundingClientRect().height || el.offsetHeight || 0);
+      if (h > 0) setMobileStemHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mobileDrawer, mobileStemExpanded, showOrigImage, question.id]);
   const [selectionMenu, setSelectionMenu] = useState<SelectionMenuState | null>(null);
   const [diagConfusedQuote, setDiagConfusedQuote] = useState<string | undefined>(undefined);
 
@@ -166,38 +235,78 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const teachEndRef = useRef<HTMLDivElement | null>(null);
   const manualResetRef = useRef(false);
   const autoZeroBaseTriggeredRef = useRef<string | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const latestStemWidthRef = useRef(stemWidth);
+  latestStemWidthRef.current = stemWidth;
   const entryScrollDoneRef = useRef<string>('');
   const [scrollNav, setScrollNav] = useState({ top: false, bottom: false });
 
   const syncScrollNav = () => {
     const el = teachScrollRef.current;
     if (!el) return;
-    setScrollNav({
-      top: el.scrollTop > 180,
-      bottom: el.scrollHeight - el.clientHeight - el.scrollTop > 180,
-    });
+    const top = el.scrollTop > 180;
+    const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 180;
+    setScrollNav((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
   };
 
   useEffect(() => {
     manualResetRef.current = false;
     autoZeroBaseTriggeredRef.current = null;
-    setMobilePane('teach');
+    setMobileDrawer('none');
+    setMobileStemExpanded(false);
     setMobileMoreOpen(false);
     setHandoffDismissed(false);
+    setMilestoneBanner((prev) => (prev.open ? { ...prev, open: false, pendingNextQId: null } : prev));
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      setBranchOpen(false);
+    }
   }, [question.id]);
+
+  // Keep the bottom of the teaching stream cleanly scrolled above the milestone station when it opens
+  useEffect(() => {
+    if (!milestoneBanner.open) return;
+    const raf = requestAnimationFrame(() => {
+      const el = teachScrollRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [milestoneBanner.open]);
+
+  // Trigger non-blocking Milestone Interleaved Mini-Review gently when current question transitions to completed
+  useEffect(() => {
+    if (prevCompletedRef.current.qId !== question.id) {
+      prevCompletedRef.current = { qId: question.id, completed: currentQuestionCompleted };
+      return;
+    }
+    if (!prevCompletedRef.current.completed && currentQuestionCompleted) {
+      prevCompletedRef.current.completed = true;
+      const trigger = evaluateMilestoneTrigger(material, milestoneEvery, db.learnerMemories);
+      if (trigger.shouldPrompt) {
+        setMilestoneBanner({
+          open: true,
+          completedCount: trigger.completedCount,
+          newlyCompletedCount: trigger.newlyCompletedCount,
+          targetQuestions: trigger.targetQuestions,
+          pendingNextQId: null,
+        });
+      }
+    }
+  }, [question.id, currentQuestionCompleted, material, milestoneEvery, db.learnerMemories]);
 
   useBackLayer(Boolean(selectionMenu), () => setSelectionMenu(null), 35);
   useBackLayer(mobileMoreOpen, () => setMobileMoreOpen(false), 30);
+  const mobileMorePresence = useAnimatedPresence(mobileMoreOpen, '--motion-popover-ms', 200);
+  const desktopStemPresence = useAnimatedPresence(stemOpen, '--motion-sheet-ms', 320);
   useBackLayer(branchOpen && branchFloating, () => setBranchOpen(false), 25);
   useBackLayer(
-    mobilePane === 'branch' || (branchOpen && !branchFloating && typeof window !== 'undefined' && window.innerWidth <= 1080),
+    mobileDrawer === 'branch' || (branchOpen && !branchFloating),
     () => {
       setBranchOpen(false);
-      setMobilePane('teach');
+      setMobileDrawer('none');
     },
     20
   );
-  useBackLayer(mobilePane === 'question', () => setMobilePane('teach'), 18);
+  useBackLayer(mobileDrawer === 'question', () => setMobileDrawer('none'), 18);
 
   // B2 + 3A: Smart entry scroll position (completed -> top for review; unfinished -> last AI turn / unanswered check)
   useEffect(() => {
@@ -234,12 +343,31 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   useEffect(() => () => {
     mainAbortRef.current?.abort();
     branchAbortRef.current?.abort();
+    dragCleanupRef.current?.();
+    if (modeToastTimerRef.current) window.clearTimeout(modeToastTimerRef.current);
   }, []);
+
+  const toggleStudyMode = () => {
+    if (mainStreaming) return;
+    const nextQuick = !material.autoQuickSolve;
+    updateMaterial(material.id, { autoQuickSolve: nextQuick, autoZeroBase: false, modeChosen: true });
+    if (question.diagnostic?.completed) {
+      updateQuestion(material.id, question.id, (prev) => ({
+        ...prev,
+        diagnostic: prev.diagnostic
+          ? { ...prev.diagnostic, level: nextQuick ? 'quick_solve' : 'guided_probe' }
+          : prev.diagnostic,
+      }));
+    }
+    setModeToast(nextQuick ? '已切换为「期末速通 · 解题套路」' : '已切换为「AI 引导 · 由浅入深」');
+    if (modeToastTimerRef.current) window.clearTimeout(modeToastTimerRef.current);
+    modeToastTimerRef.current = window.setTimeout(() => setModeToast(''), 2200);
+  };
 
   // Desktop StudyRoom shortcuts: Left/Right step whiteboard, `/` focus composer, `Esc` close side branch
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
       if (typeof window !== 'undefined' && window.innerWidth <= 720) return;
       // Do not hijack shortcuts while any modal, lightbox, or global search is open
       if (document.querySelector('.wl-modal-backdrop, .wl-lightbox-backdrop, .wl-search-backdrop')) return;
@@ -253,15 +381,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             target.isContentEditable)
       );
 
-      if (e.key === 'Escape') {
-        if (branchOpen) {
-          e.preventDefault();
-          setBranchOpen(false);
-        }
-        return;
-      }
-
-      if (inEditable) return;
+      if (inEditable || e.key === 'Escape') return;
 
       if (e.key === '/') {
         const input = composerInputRef.current;
@@ -345,6 +465,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
   const startStemResize = (e: React.MouseEvent) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     const startX = e.clientX;
     const startW = stemWidth;
     setDraggingStem(true);
@@ -354,18 +475,27 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     const onMove = (mv: MouseEvent) => {
       const maxW = Math.min(540, Math.round(window.innerWidth * 0.48));
       const next = snapStemWidth(startW + (mv.clientX - startX), maxW, mv.altKey);
+      latestStemWidthRef.current = next;
       setLiveStemWidth(next);
-      handleResizeStemWidth(next);
+      setStemWidth(next);
     };
-    const onUp = () => {
+    const cleanup = () => {
       setDraggingStem(false);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
+    const onUp = () => {
+      cleanup();
+      handleResizeStemWidth(latestStemWidthRef.current);
+    };
+    dragCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const savedModelTitles = useMemo(() => db.mentalModels.map((m) => m.title), [db.mentalModels]);
@@ -460,6 +590,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     overrideQuestion?: QuestionItem,
     opts?: { hideUser?: boolean }
   ) => {
+    if (!hasApi) {
+      onOpenSettings();
+      return;
+    }
     const targetQ = overrideQuestion ?? question;
     if (mainAbortRef.current) return;
 
@@ -520,6 +654,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         signal: controller.signal,
         onThinking: setThinkingHint,
         onDelta: (acc) => {
+          if (controller.signal.aborted || mainAbortRef.current !== controller) return;
           const parsedBlocks = parseTeachingOutput(acc, true);
           updateQuestion(material.id, targetQ.id, (prev) => ({
             ...prev,
@@ -529,6 +664,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           }));
         },
       });
+      if (controller.signal.aborted || mainAbortRef.current !== controller) return;
 
       const finalBlocks = parseTeachingOutput(full, false);
       const reachedMastery = finalBlocks.some((b) => b.t === 'mastery_ready');
@@ -598,7 +734,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         }
       }
     } catch (err) {
-      const errMsg = (err as Error)?.message || '回复中断';
+      const isAbort = (err as Error)?.name === 'AbortError' || controller.signal.aborted;
+      const errMsg = isAbort ? undefined : (err as Error)?.message || '回复中断';
       updateQuestion(material.id, targetQ.id, (prev) => ({
         ...prev,
         turns: prev.turns.map((t) =>
@@ -606,9 +743,11 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         ),
       }));
     } finally {
-      setMainStreaming(false);
-      setThinkingHint(false);
-      mainAbortRef.current = null;
+      if (mainAbortRef.current === controller) {
+        mainAbortRef.current = null;
+        setMainStreaming(false);
+        setThinkingHint(false);
+      }
     }
   };
 
@@ -635,10 +774,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     const prevUser = prevUserIdx >= 0 ? question.turns[prevUserIdx] : undefined;
     const promptText = prevUser?.userText || '请重新为我拆解这一步。';
     const cutIdx = prevUserIdx >= 0 ? prevUserIdx : tIdx;
+    const trimmedTurns = question.turns.slice(0, cutIdx);
     const trimmedQ: QuestionItem = {
       ...question,
-      turns: question.turns.slice(0, cutIdx),
+      turns: trimmedTurns,
     };
+    updateQuestion(material.id, question.id, (prev) => ({
+      ...prev,
+      turns: prev.turns.slice(0, cutIdx),
+      updatedAt: Date.now(),
+    }));
     void runMainTurn(promptText, trimmedQ, { hideUser: prevUser?.hidden });
   };
 
@@ -717,7 +862,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     runMainTurn(openingPrompt, updatedQ, { hideUser: true });
   };
 
-  // Auto-start unstarted questions directly using material mode (AI guided_probe by default, or quick_solve)
+  // Auto-start unstarted questions directly using material mode (setTimeout 0 avoids React StrictMode mount self-abort)
   useEffect(() => {
     const autoLevel: 'quick_solve' | 'guided_probe' = material.autoQuickSolve
       ? 'quick_solve'
@@ -732,22 +877,31 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     ) {
       return;
     }
-    autoZeroBaseTriggeredRef.current = question.id;
-    const conceptStates: Record<string, 'fuzzy'> = {};
-    for (const p of question.prerequisites) {
-      conceptStates[p.id] = 'fuzzy';
-    }
-    handleCompleteDiagnostic({
-      completed: true,
-      level: autoLevel,
-      conceptStates,
-      unfamiliarConceptIds: [],
-      completedAt: Date.now(),
-    });
+    const targetQId = question.id;
+    const timer = window.setTimeout(() => {
+      if (autoZeroBaseTriggeredRef.current === targetQId) return;
+      autoZeroBaseTriggeredRef.current = targetQId;
+      const conceptStates: Record<string, 'fuzzy'> = {};
+      for (const p of question.prerequisites) {
+        conceptStates[p.id] = 'fuzzy';
+      }
+      handleCompleteDiagnostic({
+        completed: true,
+        level: autoLevel,
+        conceptStates,
+        unfamiliarConceptIds: [],
+        completedAt: Date.now(),
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasApi, material.autoQuickSolve, question.id, question.diagnostic?.completed, question.turns.length, mainStreaming]);
 
   const runSideBranchTurn = async (branch: SideBranch, promptText: string) => {
+    if (!hasApi) {
+      onOpenSettings();
+      return;
+    }
     if (branchAbortRef.current) return;
     const uId = createId('bu');
     const aId = createId('ba');
@@ -783,6 +937,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         messages,
         signal: controller.signal,
         onDelta: (acc) => {
+          if (controller.signal.aborted || branchAbortRef.current !== controller) return;
           const blocks = parseTeachingOutput(acc, true);
           updateQuestion(material.id, question.id, (prev) => ({
             ...prev,
@@ -799,6 +954,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           }));
         },
       });
+      if (controller.signal.aborted || branchAbortRef.current !== controller) return;
 
       const finalBlocks = parseTeachingOutput(full, false);
       updateQuestion(material.id, question.id, (prev) => ({
@@ -815,7 +971,8 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         ),
       }));
     } catch (err) {
-      const msg = (err as Error)?.message || '侧栏回答中断';
+      const isAbort = (err as Error)?.name === 'AbortError' || controller.signal.aborted;
+      const msg = isAbort ? undefined : (err as Error)?.message || '侧栏回答中断';
       updateQuestion(material.id, question.id, (prev) => ({
         ...prev,
         branches: prev.branches.map((b) =>
@@ -830,8 +987,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         ),
       }));
     } finally {
-      setStreamingBranchId(null);
-      branchAbortRef.current = null;
+      if (branchAbortRef.current === controller) {
+        branchAbortRef.current = null;
+        setStreamingBranchId(null);
+      }
     }
   };
 
@@ -860,7 +1019,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setBranchOpen(true);
     setActiveBranchId(newBranch.id);
     if (window.innerWidth <= 768) {
-      setMobilePane('branch');
+      setMobileDrawer('branch');
     }
     setSelectionMenu(null);
     window.getSelection()?.removeAllRanges();
@@ -979,6 +1138,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
   const handleSendMain = () => {
     const txt = inputText.trim();
     if (!txt || mainAbortRef.current) return;
+    if (!hasApi) {
+      onOpenSettings();
+      return;
+    }
     setInputText('');
     runMainTurn(txt);
   };
@@ -997,6 +1160,76 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     setVerifyTab(tab);
     setAutoGenSimilar(autoGen);
     setVerifyOpen(true);
+  };
+
+  const handleAdvanceToNextQuestion = (targetQuestionId: string, promoteCurrent = false) => {
+    const needPromote =
+      promoteCurrent && question.masteryStatus !== 'mastered' && question.masteryStatus !== 'verified';
+    if (needPromote) {
+      updateQuestion(material.id, question.id, (prev) => ({
+        ...prev,
+        masteryStatus: prev.masteryStatus === 'mastered' ? 'mastered' : 'verified',
+        updatedAt: Date.now(),
+      }));
+    }
+    const effectiveMaterial: StudyMaterial = needPromote
+      ? {
+          ...material,
+          questions: material.questions.map((q) =>
+            q.id === question.id
+              ? { ...q, masteryStatus: q.masteryStatus === 'mastered' ? 'mastered' : 'verified' }
+              : q
+          ),
+        }
+      : material;
+
+    if (!milestoneBanner.open && (needPromote || currentQuestionCompleted)) {
+      const trigger = evaluateMilestoneTrigger(effectiveMaterial, milestoneEvery, db.learnerMemories);
+      if (trigger.shouldPrompt) {
+        setMilestoneBanner({
+          open: true,
+          completedCount: trigger.completedCount,
+          newlyCompletedCount: trigger.newlyCompletedCount,
+          targetQuestions: trigger.targetQuestions,
+          pendingNextQId: targetQuestionId,
+        });
+        return;
+      }
+    }
+    onSwitchQuestion(targetQuestionId);
+  };
+
+  const handleSkipMilestoneBanner = () => {
+    const nextTargetId = milestoneBanner.pendingNextQId;
+    if (milestoneBanner.completedCount > 0) {
+      updateMaterial(material.id, (prev) => ({
+        lastMilestonePromptCount: Math.max(prev.lastMilestonePromptCount || 0, milestoneBanner.completedCount),
+        updatedAt: Date.now(),
+      }));
+    }
+    setMilestoneBanner((prev) => ({ ...prev, open: false, pendingNextQId: null }));
+    if (nextTargetId) {
+      onSwitchQuestion(nextTargetId);
+    }
+  };
+
+  const handleStartMilestoneQuiz = () => {
+    const targets = milestoneBanner.targetQuestions;
+    const nextTargetId = milestoneBanner.pendingNextQId;
+    if (milestoneBanner.completedCount > 0) {
+      updateMaterial(material.id, (prev) => ({
+        lastMilestonePromptCount: Math.max(prev.lastMilestonePromptCount || 0, milestoneBanner.completedCount),
+        updatedAt: Date.now(),
+      }));
+    }
+    setMilestoneBanner((prev) => ({ ...prev, open: false, pendingNextQId: null }));
+    setReviewModal({
+      open: true,
+      kind: 'milestone',
+      milestoneQuestions: targets,
+      initialCheckpoint: null,
+      pendingNextQId: nextTargetId,
+    });
   };
 
   const t = getDict(db.settings.appearance.language);
@@ -1026,7 +1259,10 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             className="wl-study-topbar-title"
             title={`${material.title} · ${question.indexLabel} / 共 ${material.questions.length} 题`}
           >
-            {material.title} · {question.indexLabel}/{material.questions.length}
+            <span className="wl-study-topbar-title-name">{material.title}</span>
+            <span className="wl-study-topbar-title-idx wl-mono-num">
+              {question.indexLabel}/{material.questions.length}
+            </span>
           </span>
           {!stemOpen && material.questions.length > 1 && (
             <div className="wl-topbar-qnav" aria-label="快捷切换题目">
@@ -1078,18 +1314,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             className={`wl-btn wl-btn-sm ${material.autoQuickSolve ? 'wl-btn-soft' : 'wl-btn-ghost'}`}
             disabled={mainStreaming}
             title={material.autoQuickSolve ? '当前全卷为期末速通模式，点击切换为 AI 引导带学模式' : '当前全卷为 AI 引导带学模式，点击一键切换为期末速通套路模式'}
-            onClick={() => {
-              const nextQuick = !material.autoQuickSolve;
-              updateMaterial(material.id, { autoQuickSolve: nextQuick, autoZeroBase: false });
-              if (question.diagnostic?.completed) {
-                updateQuestion(material.id, question.id, (prev) => ({
-                  ...prev,
-                  diagnostic: prev.diagnostic
-                    ? { ...prev.diagnostic, level: nextQuick ? 'quick_solve' : 'guided_probe' }
-                    : prev.diagnostic,
-                }));
-              }
-            }}
+            onClick={toggleStudyMode}
           >
             {material.autoQuickSolve ? <Zap size={13} /> : <RotateCcw size={13} />}
             <span>{material.autoQuickSolve ? '期末速通 · 切引导' : 'AI 引导 · 切速通'}</span>
@@ -1100,7 +1325,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               const next = !branchOpen;
               setBranchOpen(next);
               if (window.innerWidth <= 768) {
-                setMobilePane(next ? 'branch' : 'teach');
+                setMobileDrawer(next ? 'branch' : 'none');
               }
             }}
           >
@@ -1167,14 +1392,20 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           </button>
         </div>
 
-        {mobileMoreOpen && (
+        {mobileMorePresence.mounted && (
           <>
             <div
               className="wl-mobile-more-backdrop"
+              data-motion-state={mobileMorePresence.state}
               aria-hidden="true"
               onClick={() => setMobileMoreOpen(false)}
             />
-            <div className="wl-mobile-more-menu" role="menu" aria-label="更多题室操作">
+            <div
+              className="wl-mobile-more-menu"
+              data-motion-state={mobileMorePresence.state}
+              role="menu"
+              aria-label="更多题室操作"
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -1193,16 +1424,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 className="wl-mobile-more-item"
                 disabled={mainStreaming}
                 onClick={() => {
-                  const nextQuick = !material.autoQuickSolve;
-                  updateMaterial(material.id, { autoQuickSolve: nextQuick, autoZeroBase: false });
-                  if (question.diagnostic?.completed) {
-                    updateQuestion(material.id, question.id, (prev) => ({
-                      ...prev,
-                      diagnostic: prev.diagnostic
-                        ? { ...prev.diagnostic, level: nextQuick ? 'quick_solve' : 'guided_probe' }
-                        : prev.diagnostic,
-                    }));
-                  }
+                  toggleStudyMode();
                   setMobileMoreOpen(false);
                 }}
               >
@@ -1277,45 +1499,92 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </div>
       )}
 
-      {/* Mobile Pane Switcher (Hidden on Desktop/Tablet > 768px) */}
-      <div className="wl-mobile-pane-tabs" role="tablist" aria-label="教室视图切换">
+      {/* Mobile 4-Pill Bar (Hidden > 768px): [讲题 | 原题 | 侧栏 (n) | 引导/速通] */}
+      <div className="wl-mobile-pane-tabs" role="toolbar" aria-label="教室视图与模式切换">
         <button
           type="button"
-          role="tab"
-          aria-selected={mobilePane === 'teach'}
-          className={`wl-mobile-pane-btn ${mobilePane === 'teach' ? 'active' : ''}`}
-          onClick={() => setMobilePane('teach')}
-        >
-          讲题
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobilePane === 'question'}
-          className={`wl-mobile-pane-btn ${mobilePane === 'question' ? 'active' : ''}`}
-          onClick={() => setMobilePane('question')}
-        >
-          原题
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mobilePane === 'branch'}
-          className={`wl-mobile-pane-btn ${mobilePane === 'branch' ? 'active' : ''}`}
+          aria-pressed={mobileDrawer === 'none'}
+          className={`wl-mobile-pane-btn ${mobileDrawer === 'none' ? 'active' : ''}`}
           onClick={() => {
-            setBranchOpen(true);
-            setMobilePane('branch');
+            setMobileDrawer('none');
+            setBranchOpen(false);
           }}
         >
-          侧栏 ({question.branches.length})
+          {mobileDrawer === 'none' && (
+            <SpringPillBg layoutId="wl-study-mobile-pane-bg" className="wl-mobile-pane-pill-bg" />
+          )}
+          <span>讲题</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={mobileDrawer === 'question'}
+          className={`wl-mobile-pane-btn ${mobileDrawer === 'question' ? 'active' : ''}`}
+          onClick={() => {
+            if (mobileDrawer === 'question') {
+              setMobileDrawer('none');
+            } else {
+              setBranchOpen(false);
+              setMobileStemExpanded(false);
+              setMobileDrawer('question');
+            }
+          }}
+        >
+          {mobileDrawer === 'question' && (
+            <SpringPillBg layoutId="wl-study-mobile-pane-bg" className="wl-mobile-pane-pill-bg" />
+          )}
+          <span>原题</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={mobileDrawer === 'branch'}
+          className={`wl-mobile-pane-btn ${mobileDrawer === 'branch' ? 'active' : ''}`}
+          onClick={() => {
+            if (mobileDrawer === 'branch') {
+              setBranchOpen(false);
+              setMobileDrawer('none');
+            } else {
+              setBranchOpen(true);
+              setMobileDrawer('branch');
+            }
+          }}
+        >
+          {mobileDrawer === 'branch' && (
+            <SpringPillBg layoutId="wl-study-mobile-pane-bg" className="wl-mobile-pane-pill-bg" />
+          )}
+          <span>侧栏</span>
+          <span className="wl-mono-num">({question.branches.length})</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={Boolean(material.autoQuickSolve)}
+          disabled={mainStreaming}
+          className={`wl-mobile-pane-btn wl-mobile-mode-pill ${material.autoQuickSolve ? 'is-mode-quick' : ''}`}
+          title={material.autoQuickSolve ? '当前：期末速通（点击切回 AI 引导）' : '当前：AI 引导（点击切换期末速通）'}
+          onClick={toggleStudyMode}
+        >
+          {material.autoQuickSolve ? <Zap size={13} /> : <Compass size={13} />}
+          <span>{material.autoQuickSolve ? '速通' : '引导'}</span>
         </button>
       </div>
+
+      {modeToast && (
+        <div className="wl-mode-switch-toast" role="status" aria-live="polite">
+          {material.autoQuickSolve ? <Zap size={13} /> : <Compass size={13} />}
+          <span>{modeToast}</span>
+        </div>
+      )}
 
       {/* Main 3-Column / Responsive Study Workspace */}
       <div
         className={`wl-study-workspace ${stemOpen ? '' : 'no-stem'} ${branchOpen && !branchFloating ? '' : 'no-branch'}`}
-        data-mobile-pane={mobilePane}
-        style={{ '--stem-w': `${stemWidth}px`, '--branch-w': `${branchWidth}px` } as React.CSSProperties}
+        data-mobile-drawer={mobileDrawer}
+        style={
+          {
+            '--stem-w': `${stemWidth}px`,
+            '--branch-w': `${branchWidth}px`,
+            ...(mobileStemHeight > 0 ? { '--mobile-stem-h': `${mobileStemHeight}px` } : {}),
+          } as React.CSSProperties
+        }
       >
         {(stemOpen || branchOpen) && (
           <div
@@ -1327,9 +1596,16 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
             }}
           />
         )}
-        {/* LEFT PANE: Pinned Original Question (Low Cognitive Friction, Resizable & Collapsible) */}
+        <div
+          className="wl-mobile-stem-backdrop"
+          aria-hidden="true"
+        />
+        {/* LEFT PANE (Desktop) / TOP-DOWN FROSTED DRAWER (Mobile): Pinned Original Question */}
         <section
-          className="wl-question-pane"
+          ref={questionPaneRef}
+          className={`wl-question-pane ${mobileStemExpanded ? 'is-mobile-expanded' : ''}`}
+          data-desktop-state={desktopStemPresence.state}
+          data-desktop-mounted={desktopStemPresence.mounted ? '1' : '0'}
           data-sel-scope="question"
           onMouseUp={() => handleMouseUpSelection('question')}
         >
@@ -1350,6 +1626,15 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   <span>{showOrigImage ? '藏原图' : '看原图'}</span>
                 </button>
               )}
+              <button
+                type="button"
+                className="wl-win-btn wl-mobile-only-btn"
+                title="收起原题浮卡"
+                aria-label="收起原题浮卡"
+                onClick={() => setMobileDrawer('none')}
+              >
+                <X size={15} />
+              </button>
               <button
                 type="button"
                 className="wl-win-btn wl-stem-collapse-btn"
@@ -1403,57 +1688,6 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               </SmoothCollapse>
             )}
 
-            {/* Quick Prerequisite Capsules (Click any to ask in parallel side card!) */}
-            {question.prerequisites.length > 0 && (
-              <div style={{ marginTop: 16 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 8 }}>
-                  本题前置知识点（点一下即可在侧栏单独补课）：
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  {question.prerequisites.map((p) => {
-                    const st = question.diagnostic?.conceptStates?.[p.id];
-                    return (
-                      <button
-                        key={p.id}
-                        className="wl-card"
-                        style={{
-                          padding: '9px 12px',
-                          textAlign: 'left',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                          boxShadow: 'none',
-                        }}
-                        onClick={() =>
-                          openNewSideBranch(
-                            p.name,
-                            'question',
-                            undefined,
-                            `请用大白话+小图，30 秒帮我把前置知识点「${p.name}（${p.brief}）」讲清楚！`
-                          )
-                        }
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                            <MathInline text={p.name} foreignLang={foreignLang} />
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--ink-2)', lineHeight: 1.55 }}>
-                            <MathInline text={p.brief} foreignLang={foreignLang} />
-                          </div>
-                        </div>
-                        {st && (
-                          <span className={`wl-tag ${st === 'know' ? 'ok' : st === 'unknown' ? 'accent' : 'warn'}`}>
-                            {st === 'know' ? '会' : st === 'unknown' ? '不会' : '模糊'}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             {/* User highlights quick list */}
             {question.highlights.length > 0 && (
               <div style={{ marginTop: 16 }}>
@@ -1480,9 +1714,38 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
               </div>
             )}
 
-            <div style={{ marginTop: 16, fontSize: '0.82rem', color: 'var(--ink-3)', lineHeight: 1.6 }}>
+            <div className="wl-hide-mobile" style={{ marginTop: 16, fontSize: '0.82rem', color: 'var(--ink-3)', lineHeight: 1.6 }}>
               小提示：鼠标选中原题或右侧讲解里的任意词句，都会浮出「侧栏追问」按钮，不打断主线进度。
             </div>
+          </div>
+
+          {/* Mobile Top-Down Stem Drawer Expand/Collapse Handle (tap to resize, swipe up to dismiss) */}
+          <div
+            className="wl-mobile-stem-handle-bar"
+            onTouchStart={(e) => {
+              if (e.touches.length === 1) {
+                stemSwipeStartYRef.current = e.touches[0].clientY;
+              }
+            }}
+            onTouchEnd={(e) => {
+              const startY = stemSwipeStartYRef.current;
+              stemSwipeStartYRef.current = null;
+              if (startY === null || !e.changedTouches[0]) return;
+              const dy = e.changedTouches[0].clientY - startY;
+              if (dy < -28) {
+                setMobileDrawer('none');
+              }
+            }}
+          >
+            <button
+              type="button"
+              className="wl-mobile-stem-handle-btn"
+              onClick={() => setMobileStemExpanded((v) => !v)}
+              aria-expanded={mobileStemExpanded}
+            >
+              {mobileStemExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              <span>{mobileStemExpanded ? '收起回紧凑视图' : '展开查看更多原题'}</span>
+            </button>
           </div>
 
           {/* Prominent Bottom-Left Prev / Select / Next Question Dock */}
@@ -1515,7 +1778,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 type="button"
                 className="wl-qnav-btn"
                 disabled={!nextQ}
-                onClick={() => nextQ && onSwitchQuestion(nextQ.id)}
+                onClick={() => nextQ && handleAdvanceToNextQuestion(nextQ.id, false)}
               >
                 <span>下一题</span>
                 <ChevronRight size={16} />
@@ -1543,6 +1806,33 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
 
         {/* CENTER PANE: Micro-Step Interactive Teaching Mainline */}
         <main className="wl-teach-pane">
+          {/* D6 Local Session Handoff Resume Strip — pinned above scroll area so smart entry scroll never hides it */}
+          {!handoffDismissed && question.handoffNote && question.turns.length >= 2 && !mainStreaming && (
+            <div className="wl-handoff-dock">
+              <div className="wl-handoff-strip" role="note">
+                <div className="wl-handoff-text">
+                  <strong>上次学到：</strong>
+                  <span>
+                    <MathInline text={safeTruncateWithMath(question.handoffNote.summary, 64)} foreignLang={foreignLang} />
+                  </span>
+                  <span className="wl-handoff-sep" aria-hidden="true">·</span>
+                  <span className="wl-handoff-next">
+                    下一步：
+                    <MathInline text={safeTruncateWithMath(question.handoffNote.nextFocus, 48)} foreignLang={foreignLang} />
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="wl-win-btn"
+                  style={{ width: 22, height: 22, flexShrink: 0 }}
+                  onClick={() => setHandoffDismissed(true)}
+                  title="收起续学提示"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="wl-teach-scroll-host">
             <div className="wl-teach-scroll" ref={teachScrollRef} onScroll={syncScrollNav}>
             <div className="wl-teach-inner">
@@ -1551,13 +1841,18 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 <button
                   type="button"
                   className="wl-mobile-q-peek-main"
-                  onClick={() => setMobilePane('question')}
+                  onClick={() => {
+                    setBranchOpen(false);
+                    setMobileDrawer((cur) => (cur === 'question' ? 'none' : 'question'));
+                  }}
                 >
                   <span className="wl-tag accent" style={{ flexShrink: 0 }}>{question.indexLabel}</span>
                   <span className="wl-mobile-q-peek-text">
-                    <MathInline text={question.stem} foreignLang={foreignLang} />
+                    <MathInline text={safeTruncateWithMath(question.stem, 48)} foreignLang={foreignLang} />
                   </span>
-                  <span style={{ fontSize: 12, color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}>看原题 →</span>
+                  <span style={{ fontSize: 12, color: 'var(--accent)', fontWeight: 600, flexShrink: 0 }}>
+                    {mobileDrawer === 'question' ? '收起原题' : '拉下原题'}
+                  </span>
                 </button>
                 {material.questions.length > 1 && (
                   <div className="wl-mobile-q-peek-nav">
@@ -1642,32 +1937,6 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                 </div>
               )}
 
-              {/* D6 Local Session Handoff Resume Strip */}
-              {!handoffDismissed && question.handoffNote && question.turns.length >= 2 && !mainStreaming && (
-                <div className="wl-handoff-strip" role="note">
-                  <div className="wl-handoff-text">
-                    <strong>上次学到：</strong>
-                    <span>
-                      <MathInline text={question.handoffNote.summary} foreignLang={foreignLang} />
-                    </span>
-                    <span className="wl-handoff-sep">·</span>
-                    <span className="wl-handoff-next">
-                      下一步：
-                      <MathInline text={question.handoffNote.nextFocus} foreignLang={foreignLang} />
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="wl-win-btn"
-                    style={{ width: 22, height: 22, flexShrink: 0 }}
-                    onClick={() => setHandoffDismissed(true)}
-                    title="收起续学提示"
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              )}
-
               {/* Teaching Turns */}
               {(() => {
                 const lastAiTurnId = [...question.turns].reverse().find((t) => t.role === 'assistant')?.id;
@@ -1701,7 +1970,21 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                       data-turn-id={turn.id}
                       onMouseUp={() => handleMouseUpSelection('turn', turn.id)}
                     >
-                      {turn.memoryRecall && <MemoryRecallPill recall={turn.memoryRecall} />}
+                      {turn.memoryRecall && (
+                        <MemoryRecallPill
+                          recall={turn.memoryRecall}
+                          reExplainDisabled={mainStreaming}
+                          onReExplainConcept={(concept) => {
+                            if (!hasApi) {
+                              onOpenSettings();
+                              return;
+                            }
+                            void runMainTurn(
+                              `关于「${concept}」这块基础我其实还没掌握扎实，请不要跳过，帮我细致补讲清楚。`
+                            );
+                          }}
+                        />
+                      )}
                       {turn.error && (
                         <div style={{ color: 'var(--err)', fontSize: 14, whiteSpace: 'pre-wrap' }}>
                           {turn.error}
@@ -1729,20 +2012,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                               onOpenVerify={() => openVerifyModal('feynman', false)}
                               onNextStep={
                                 nextQ
-                                  ? () => {
-                                      if (
-                                        block.t === 'mastery_ready' &&
-                                        question.masteryStatus !== 'mastered' &&
-                                        question.masteryStatus !== 'verified'
-                                      ) {
-                                        updateQuestion(material.id, question.id, (prev) => ({
-                                          ...prev,
-                                          masteryStatus: prev.masteryStatus === 'mastered' ? 'mastered' : 'verified',
-                                          updatedAt: Date.now(),
-                                        }));
-                                      }
-                                      onSwitchQuestion(nextQ.id);
-                                    }
+                                  ? () => handleAdvanceToNextQuestion(nextQ.id, block.t === 'mastery_ready')
                                   : undefined
                               }
                               nextStepLabel={nextQ ? `进入${nextQ.indexLabel} →` : undefined}
@@ -1774,6 +2044,62 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
                   );
                 });
               })()}
+
+              {/* Highlighted Whole-Paper Final Exam Card at the End of the Last Question */}
+              {(finalEligibility.isFullComplete || (!nextQ && currentQuestionCompleted && finalEligibility.canEarlyFinal)) && (
+                <section className="wl-final-review-banner is-complete" aria-label="整卷综合验收入口">
+                  <div className="wl-final-review-copy">
+                    <span className="wl-final-review-icon" aria-hidden="true">
+                      <Award size={19} />
+                    </span>
+                    <div className="wl-final-review-text">
+                      <strong>
+                        {finalEligibility.isFullComplete
+                          ? `整卷 ${finalEligibility.progress.total} 题已全部学完 · 开启整卷综合验收`
+                          : `已完成本卷 ${finalEligibility.progress.percent}% · 可立即开启整卷综合验收`}
+                      </strong>
+                      <span>
+                        {finalEligibility.latestFinalCheckpoint
+                          ? `上次综合验收正确率 ${finalEligibility.latestFinalCheckpoint.scorePercent}%，可随时重测巩固或查看掌握体检单。`
+                          : '支持「薄弱点专攻（3 题）」与「全卷交错综合考（5 题）」，交卷生成整卷掌握体检单。'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="wl-final-review-actions">
+                    {finalEligibility.latestFinalCheckpoint && (
+                      <button
+                        type="button"
+                        className="wl-btn wl-btn-soft wl-btn-sm"
+                        onClick={() =>
+                          setReviewModal({
+                            open: true,
+                            kind: 'final',
+                            initialCheckpoint: finalEligibility.latestFinalCheckpoint,
+                            pendingNextQId: null,
+                          })
+                        }
+                      >
+                        <span>查看体检单</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wl-btn wl-btn-primary wl-btn-sm"
+                      onClick={() =>
+                        setReviewModal({
+                          open: true,
+                          kind: 'final',
+                          initialCheckpoint: null,
+                          pendingNextQId: null,
+                        })
+                      }
+                    >
+                      <Sparkles size={14} />
+                      <span>整卷综合验收</span>
+                    </button>
+                  </div>
+                </section>
+              )}
 
               <div ref={teachEndRef} />
             </div>
@@ -1810,10 +2136,58 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           )}
           </div>
 
+          {/* Gentle Non-Blocking Milestone Interleaved Review Prompt ("阶段巩固站") */}
+          {milestoneBanner.open && (
+            <div className="wl-milestone-station-dock">
+              <aside className="wl-milestone-station" role="status" aria-label="阶段巩固站提示">
+                <div className="wl-milestone-station-copy">
+                  <span className="wl-milestone-station-badge" aria-hidden="true">
+                    <Sparkles size={16} />
+                  </span>
+                  <div className="wl-milestone-station-text">
+                    <strong>
+                      刚拿下 <span className="wl-mono-num">{milestoneBanner.newlyCompletedCount}</span> 题 · 花 1 分钟穿插回顾一下易混点？
+                    </strong>
+                    <span>
+                      自动汇总近期卡点与追问生成 1~2 道轻量小题，答完即时点评并写回记忆（可随时跳过）
+                    </span>
+                  </div>
+                </div>
+                <div className="wl-milestone-station-actions">
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn-ghost wl-btn-sm"
+                    onClick={handleSkipMilestoneBanner}
+                  >
+                    先跳过继续
+                  </button>
+                  <button
+                    type="button"
+                    className="wl-btn wl-btn-primary wl-btn-sm"
+                    onClick={handleStartMilestoneQuiz}
+                  >
+                    <Sparkles size={13} />
+                    <span>立即小测（1~2 题）</span>
+                  </button>
+                </div>
+              </aside>
+            </div>
+          )}
+
           {/* Bottom Calm Input Composer */}
           {question.diagnostic?.completed && (
             <div className="wl-composer-wrap">
-              <QuickHintsBar hints={dynamicHints} disabled={mainStreaming} onSelect={runMainTurn} />
+              <QuickHintsBar
+                hints={dynamicHints}
+                disabled={mainStreaming}
+                onSelect={(hintText) => {
+                  if (!hasApi) {
+                    onOpenSettings();
+                    return;
+                  }
+                  void runMainTurn(hintText);
+                }}
+              />
               <AutoGrowComposer
                 enableExpandModal
                 textareaRef={composerInputRef}
@@ -1838,44 +2212,51 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
         </main>
 
         {/* RIGHT PANE: Parallel Side-Branch Margin Cards */}
-        {branchOpen && (
-          <SideBranchDrawer
-            branches={question.branches}
-            activeBranchId={activeBranchId}
-            contextLang={foreignLang}
-            floating={branchFloating}
-            onToggleFloating={() => setBranchFloating((v) => !v)}
-            dockWidth={branchWidth}
-            defaultDockWidth={368}
-            onResizeDockWidth={handleResizeBranchWidth}
-            onSelectBranch={setActiveBranchId}
-            onCloseDrawer={() => {
-              setBranchOpen(false);
-              if (mobilePane === 'branch') setMobilePane('teach');
-            }}
-            onDeleteBranch={(id) => {
-              if (streamingBranchId === id) branchAbortRef.current?.abort();
-              updateQuestion(material.id, question.id, (prev) => ({
-                ...prev,
-                branches: prev.branches.filter((b) => b.id !== id),
-              }));
-            }}
-            onToggleResolved={(id) =>
-              updateQuestion(material.id, question.id, (prev) => ({
-                ...prev,
-                branches: prev.branches.map((b) =>
-                  b.id === id ? { ...b, resolved: !b.resolved } : b
-                ),
-              }))
+        <SideBranchDrawer
+          open={branchOpen}
+          branches={question.branches}
+          activeBranchId={activeBranchId}
+          contextLang={foreignLang}
+          floating={branchFloating}
+          onToggleFloating={() => setBranchFloating((v) => !v)}
+          dockWidth={branchWidth}
+          defaultDockWidth={368}
+          onResizeDockWidth={handleResizeBranchWidth}
+          onSelectBranch={setActiveBranchId}
+          onCloseDrawer={() => {
+            setBranchOpen(false);
+            if (mobileDrawer === 'branch') setMobileDrawer('none');
+          }}
+          onDeleteBranch={(id) => {
+            if (streamingBranchId === id) {
+              branchAbortRef.current?.abort();
+              branchAbortRef.current = null;
+              setStreamingBranchId(null);
             }
-            onSendInBranch={(branchId, text) => {
-              const target = question.branches.find((b) => b.id === branchId);
-              if (target) runSideBranchTurn(target, text);
-            }}
-            onStopStreaming={() => branchAbortRef.current?.abort()}
-            streamingBranchId={streamingBranchId}
-          />
-        )}
+            if (activeBranchId === id) {
+              const next = question.branches.find((b) => b.id !== id);
+              setActiveBranchId(next?.id || null);
+            }
+            updateQuestion(material.id, question.id, (prev) => ({
+              ...prev,
+              branches: prev.branches.filter((b) => b.id !== id),
+            }));
+          }}
+          onToggleResolved={(id) =>
+            updateQuestion(material.id, question.id, (prev) => ({
+              ...prev,
+              branches: prev.branches.map((b) =>
+                b.id === id ? { ...b, resolved: !b.resolved } : b
+              ),
+            }))
+          }
+          onSendInBranch={(branchId, text) => {
+            const target = question.branches.find((b) => b.id === branchId);
+            if (target) runSideBranchTurn(target, text);
+          }}
+          onStopStreaming={() => branchAbortRef.current?.abort()}
+          streamingBranchId={streamingBranchId}
+        />
       </div>
 
       {/* Floating Highlight-to-Ask & Speak Toolbar (Speak ONLY shown for non-Chinese foreign text!) */}
@@ -1920,6 +2301,34 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
           setVerifyOpen(false);
           setAutoGenSimilar(false);
         }}
+      />
+
+      {/* Batch 5: Milestone Interleaved Mini-Review & Final Comprehensive Exam Modal */}
+      <MaterialReviewModal
+        open={reviewModal.open}
+        kind={reviewModal.kind}
+        material={material}
+        milestoneQuestions={reviewModal.milestoneQuestions}
+        initialCheckpoint={reviewModal.initialCheckpoint}
+        onClose={() => setReviewModal((prev) => ({ ...prev, open: false }))}
+        onJumpToQuestion={(qId) => {
+          setReviewModal((prev) => ({ ...prev, open: false }));
+          onSwitchQuestion(qId);
+        }}
+        onContinueNextQuestion={
+          reviewModal.pendingNextQId || nextQ
+            ? () => {
+                const targetId = reviewModal.pendingNextQId || nextQ?.id;
+                if (targetId) onSwitchQuestion(targetId);
+              }
+            : undefined
+        }
+        nextQuestionLabel={
+          reviewModal.pendingNextQId
+            ? material.questions.find((q) => q.id === reviewModal.pendingNextQId)?.indexLabel
+            : nextQ?.indexLabel
+        }
+        onOpenSettings={onOpenSettings}
       />
     </div>
   );

@@ -1,3 +1,4 @@
+import { appFetch } from '../platform';
 import { SourceCitationItem } from '../types';
 
 export interface ExternalVerifyLinks {
@@ -64,7 +65,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, {
+    const resp = await appFetch(url, {
       method: 'GET',
       signal: ctrl.signal,
       headers: { Accept: 'application/json' },
@@ -109,9 +110,18 @@ export async function verifyAcademicSource(item: SourceCitationItem): Promise<Ac
   if (!query) {
     return { status: 'empty', papers: [], fetchedAt: Date.now() };
   }
+  const MAX_VERIFY_CACHE_ENTRIES = 100;
+  const EMPTY_RESULT_TTL_MS = 10 * 60 * 1000;
   const cacheKey = query.toLowerCase();
   const cached = verifyCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    if (cached.status !== 'empty' || Date.now() - cached.fetchedAt < EMPTY_RESULT_TTL_MS) {
+      verifyCache.delete(cacheKey);
+      verifyCache.set(cacheKey, cached);
+      return cached;
+    }
+    verifyCache.delete(cacheKey);
+  }
 
   const encoded = encodeURIComponent(query);
   const openAlexUrl = `https://api.openalex.org/works?search=${encoded}&per-page=2&select=id,title,publication_year,doi,authorships,primary_location,cited_by_count`;
@@ -159,6 +169,7 @@ export async function verifyAcademicSource(item: SourceCitationItem): Promise<Ac
     };
   }
 
+  const hasAnyFailure = oaData === null || wikiData === null;
   const result: AcademicVerifyResult = {
     status: papers.length > 0 || wikiSummary ? 'ok' : oaData === null && wikiData === null ? 'error' : 'empty',
     papers,
@@ -166,7 +177,11 @@ export async function verifyAcademicSource(item: SourceCitationItem): Promise<Ac
     fetchedAt: Date.now(),
   };
 
-  if (result.status !== 'error') {
+  if (result.status === 'ok' || (result.status === 'empty' && !hasAnyFailure)) {
+    if (verifyCache.size >= MAX_VERIFY_CACHE_ENTRIES) {
+      const oldestKey = verifyCache.keys().next().value;
+      if (oldestKey) verifyCache.delete(oldestKey);
+    }
     verifyCache.set(cacheKey, result);
   }
   return result;

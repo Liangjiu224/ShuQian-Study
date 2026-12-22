@@ -80,6 +80,9 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
     setIsMultiLine(natural > (compact ? 42 : 54));
   };
 
+  const resizeRef = useRef<() => void>(() => {});
+  resizeRef.current = resizeTextarea;
+
   useLayoutEffect(() => {
     resizeTextarea();
   }, [value, compact, isNarrow]);
@@ -87,11 +90,11 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   useEffect(() => {
     const onResize = () => {
       setIsNarrow(window.innerWidth <= 720);
-      resizeTextarea();
+      resizeRef.current();
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [compact, value]);
+  }, []);
 
   useBackLayer(expanded, () => setExpanded(false), 40);
 

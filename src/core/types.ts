@@ -21,6 +21,7 @@ export interface CustomThemePreset {
   border?: string;
   bgOpacity?: number;
   cardAlpha?: number;
+  frostedGlass?: FrostedGlassMode;
   customBgDataUrl?: string;
   customBgName?: string;
   createdAt: number;
@@ -45,6 +46,7 @@ export type CardCornerStyle = 'rounded' | 'sharp';
 export type UiLayoutStyle = 'classic' | 'clean4a';
 export type ContentWidthMode = 'standard' | 'wide' | 'full';
 export type TextContrastLevel = 'soft' | 'standard' | 'high' | 'ultra';
+export type FrostedGlassMode = 'off' | 'soft' | 'rich';
 
 /**
  * Per-style texture/surface profile (P2): theme, wallpaper, font, contrast, and
@@ -57,6 +59,7 @@ export interface UiStyleProfile {
   bgOpacity: number;
   transitionMs: PageTransitionMs;
   ambientMotion: boolean;
+  frostedGlass?: FrostedGlassMode;
 }
 
 export interface AppearanceSettings {
@@ -73,6 +76,7 @@ export interface AppearanceSettings {
   hideExploreInspirations?: boolean;
   bgOpacity?: number;
   cardAlpha?: number;
+  frostedGlass?: FrostedGlassMode;
   ambientMotion?: boolean;
   customBgDataUrl?: string;
   customBgName?: string;
@@ -175,6 +179,8 @@ export interface LearnerMemoryItem {
   confidence: number;
   hitCount: number;
   source: 'auto' | 'manual';
+  manualLock?: { category: 'weak' | 'mastered'; lockedAt: number };
+  nextMemoryReviewAt?: number;
   sourceMaterialId?: string;
   sourceQuestionId?: string;
   sourceExploreTopicId?: string;
@@ -189,6 +195,8 @@ export interface LearnerMemorySettings {
 }
 
 export type TeachingDepthMode = 'auto' | 'deep' | 'compact';
+export type StudyReviewMilestoneEvery = 0 | 3 | 4 | 5;
+export type SettingsSectionId = 'appearance' | 'typography' | 'api' | 'voice' | 'data';
 
 export interface AppSettings {
   mainProvider: ProviderConfig;
@@ -203,6 +211,7 @@ export interface AppSettings {
   memory?: LearnerMemorySettings;
   academicVerification?: { enabled: boolean };
   teachingDepth?: TeachingDepthMode;
+  studyReview?: { milestoneEvery: StudyReviewMilestoneEvery };
 }
 
 // Structured teaching blocks (inspired by vibe-learning + Socratic visual pedagogy)
@@ -311,6 +320,7 @@ export interface MemoryRecallSummary {
   count: number;
   label: string;
   concepts: Array<{
+    memoryId?: string;
     concept: string;
     category: MemoryCategory;
     subject?: string;
@@ -376,6 +386,8 @@ export interface FeynmanAttempt {
   blocks: TeachingBlock[];
   verdict: 'mastered' | 'partial' | 'needs_fix';
   savedModelId?: string;
+  selectedCheckOption?: string;
+  followUpBlocks?: TeachingBlock[];
 }
 
 export interface TransferQuiz {
@@ -440,6 +452,45 @@ export interface MaterialAssessment {
 
 export type MaterialStatus = 'queued' | 'extracting' | 'analyzing' | 'ready' | 'error';
 
+export type MaterialReviewKind = 'milestone' | 'final';
+export type MaterialFinalExamMode = 'weak_focus' | 'comprehensive';
+
+export interface MaterialReviewQuestionItem {
+  id: string;
+  sourceQuestionId?: string;
+  sourceIndexLabel?: string;
+  concept: string;
+  stem: string;
+  options?: string[];
+  correctOptionLetter?: string;
+  referenceAnswer?: string;
+  explanation?: string;
+  studentAnswer?: string;
+  passed?: boolean;
+  feedback?: string;
+}
+
+export interface MaterialReviewWeakGap {
+  concept: string;
+  sourceQuestionId?: string;
+  sourceIndexLabel?: string;
+  note?: string;
+}
+
+export interface MaterialReviewCheckpoint {
+  id: string;
+  kind: MaterialReviewKind;
+  mode?: MaterialFinalExamMode;
+  createdAt: number;
+  completedCountAtTrigger: number;
+  questionIdsCovered: string[];
+  items: MaterialReviewQuestionItem[];
+  scorePercent: number;
+  solidConcepts: string[];
+  weakConcepts: MaterialReviewWeakGap[];
+  summary: string;
+}
+
 export interface StudyMaterial {
   id: string;
   title: string;
@@ -458,9 +509,12 @@ export interface StudyMaterial {
   assessment?: MaterialAssessment;
   autoZeroBase?: boolean;
   autoQuickSolve?: boolean;
+  modeChosen?: boolean;
   userNote?: string;
   pinned?: boolean;
   pinnedAt?: number;
+  reviewCheckpoints?: MaterialReviewCheckpoint[];
+  lastMilestonePromptCount?: number;
   questions: QuestionItem[];
 }
 
@@ -604,6 +658,30 @@ export interface QuickChatSession {
   updatedAt: number;
 }
 
+export type CanonicalKnowledgeDomain =
+  | '心理与认知'
+  | '哲学与思辨'
+  | '计算机与网络'
+  | '数学与算法'
+  | '语言习得'
+  | '自然科学'
+  | '经管与社会'
+  | '人文与艺术'
+  | '工程与设计'
+  | '综合探索';
+
+export interface KnowledgeSemanticBridge {
+  from: string;
+  to: string;
+  reason?: string;
+}
+
+export interface KnowledgeMapAiCache {
+  updatedAt: number;
+  assignments: Record<string, CanonicalKnowledgeDomain>;
+  bridges: KnowledgeSemanticBridge[];
+}
+
 export interface WarmLampDatabase {
   schemaVersion: number;
   settings: AppSettings;
@@ -612,4 +690,5 @@ export interface WarmLampDatabase {
   explorations: ExplorationTopic[];
   chats?: QuickChatSession[];
   learnerMemories?: LearnerMemoryItem[];
+  knowledgeMapCache?: KnowledgeMapAiCache;
 }

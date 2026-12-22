@@ -327,5 +327,8 @@ export function createDefaultSettings(mobileOverride?: boolean): AppSettings {
       enabled: true,
     },
     teachingDepth: 'auto',
+    studyReview: {
+      milestoneEvery: 4,
+    },
   };
 }

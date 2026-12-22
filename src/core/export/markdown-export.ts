@@ -10,13 +10,40 @@ export function sanitizeFileName(name: string): string {
 }
 
 /**
- * Strips ShuQian's notebook highlight markers cleanly to plain readable prose or standard Markdown.
+ * Strips ShuQian's notebook highlight markers cleanly to plain readable prose or standard Markdown
+ * while protecting fenced code, inline code, and LaTeX math spans.
  */
 function formatRichProse(md: string): string {
-  return (md || '')
-    .replace(/==([^=\n]+)==/g, '**$1**')
-    .replace(/!!([^!\n]+)!!/g, '**$1**')
+  const src = md || '';
+  if (!src) return '';
+  const masks: string[] = [];
+  const mask = (raw: string) => {
+    const idx = masks.length;
+    masks.push(raw);
+    return `\uE000WLMX${idx}\uE001`;
+  };
+  const work = src
+    .replace(/```[\s\S]*?```/g, mask)
+    .replace(/`[^`\n]+`/g, mask)
+    .replace(/\$\$[\s\S]*?\$\$/g, mask)
+    .replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/g, mask)
+    .replace(/==([^\n=](?:[^\n]*?[^\n=])?)==/g, '**$1**')
+    .replace(/!!([^\n!](?:[^\n]*?[^\n!])?)!!/g, '**$1**')
     .replace(/::(?:red|yellow|green|blue)\[([^\]]+)\](?:::)?/g, '**$1**');
+
+  return masks.length ? work.replace(/\uE000WLMX(\d+)\uE001/g, (_m, i) => masks[Number(i)] ?? '') : work;
+}
+
+function escapeTableCell(raw: string): string {
+  return formatRichProse(raw || '')
+    .trim()
+    .replace(/\r?\n/g, '<br>')
+    .replace(/\|/g, '\\|');
+}
+
+function formatBlockquote(labelPrefix: string, body: string): string {
+  const combined = labelPrefix ? `${labelPrefix}${body || ''}` : body || '';
+  return `> ${combined.trim().replace(/\r?\n/g, '\n> ')}`;
 }
 
 function formatTurnsToMarkdown(turns: TeachingTurn[]): string {
@@ -33,7 +60,7 @@ function formatTurnsToMarkdown(turns: TeachingTurn[]): string {
     const parts: string[] = [];
     for (const block of turn.blocks) {
       if (block.t === 'focus') {
-        parts.push(`> **定位条件**：${block.quote}`);
+        parts.push(formatBlockquote('**定位条件**：', block.quote));
       } else if (block.t === 'text') {
         parts.push(formatRichProse(block.md));
       } else if (block.t === 'view') {
@@ -49,23 +76,23 @@ function formatTurnsToMarkdown(turns: TeachingTurn[]): string {
             .map((p) => `- \`${p.sym}\`：${p.means}`)
             .join('\n');
           parts.push(
-            `#### 公式拆解 · ${block.title || block.tex}\n\n$$\n${block.tex}\n$$\n\n${symLines}\n\n> **直觉读法**：${formatRichProse(block.read)}`
+            `#### 公式拆解 · ${block.title || block.tex}\n\n$$\n${block.tex}\n$$\n\n${symLines}\n\n${formatBlockquote('**直觉读法**：', formatRichProse(block.read))}`
           );
         } else if (block.kind === 'compare') {
-          const header = `| 对比维度 | ${block.items.map((i) => i.name).join(' | ')} |`;
+          const header = `| 对比维度 | ${block.items.map((i) => escapeTableCell(i.name)).join(' | ')} |`;
           const sep = `| --- | ${block.items.map(() => '---').join(' | ')} |`;
           const rows = block.rows
-            .map((r) => `| ${r.aspect} | ${r.values.map((v) => formatRichProse(v || '').replace(/\|/g, '\\|')).join(' | ')} |`)
+            .map((r) => `| ${escapeTableCell(r.aspect)} | ${r.values.map((v) => escapeTableCell(v)).join(' | ')} |`)
             .join('\n');
           parts.push(
-            `#### 概念对比 · ${block.title || '对比'}\n\n${header}\n${sep}\n${rows}${block.bottom ? `\n\n> ${formatRichProse(block.bottom)}` : ''}`
+            `#### 概念对比 · ${block.title || '对比'}\n\n${header}\n${sep}\n${rows}${block.bottom ? `\n\n${formatBlockquote('', formatRichProse(block.bottom))}` : ''}`
           );
         }
       } else if (block.t === 'check') {
         const opts = block.options.map((o) => `- ${formatRichProse(o)}`).join('\n');
         parts.push(`**互动思考**：${formatRichProse(block.prompt)}\n\n${opts}`);
       } else if (block.t === 'mastery_ready') {
-        parts.push(`> **本节小结**：${formatRichProse(block.summary)}`);
+        parts.push(formatBlockquote('**本节小结**：', formatRichProse(block.summary)));
       } else if (block.t === 'source' && block.items.length > 0) {
         const cites = block.items
           .map(
@@ -132,7 +159,7 @@ export function exportExploreEntryToMarkdown(params: {
 }): string {
   const header = [
     `# ${params.entryTitle}（${params.topicTitle}）`,
-    params.brief ? `\n> **学习目标**：${params.brief}` : '',
+    params.brief ? `\n${formatBlockquote('**学习目标**：', params.brief)}` : '',
     `\n> 导出自舒芊 · 自由探索`,
   ]
     .filter(Boolean)
@@ -145,7 +172,11 @@ export function exportQuestionToMarkdown(params: {
   question: QuestionItem;
 }): string {
   const { materialTitle, question } = params;
-  const header = `# ${question.indexLabel} · ${question.subjectTag || materialTitle}\n\n> 所属资料：${materialTitle} · 题型：${question.questionType} · 难度：${question.difficulty}\n\n## 原题题干\n\n${question.stem}\n`;
+  const optionsText =
+    Array.isArray(question.options) && question.options.length > 0
+      ? `\n\n${question.options.map((opt) => `- ${opt}`).join('\n')}`
+      : '';
+  const header = `# ${question.indexLabel} · ${question.subjectTag || materialTitle}\n\n> 所属资料：${materialTitle} · 题型：${question.questionType} · 难度：${question.difficulty}\n\n## 原题题干\n\n${question.stem}${optionsText}\n`;
   return `${header}\n---\n\n${formatTurnsToMarkdown(question.turns)}\n`;
 }
 
@@ -155,7 +186,7 @@ export function exportMentalModelToMarkdown(model: MentalModelCard): string {
     lines.push(`\n$$\n${model.formulaTex}\n$$`);
   }
   if (model.formulaRead) {
-    lines.push(`\n> **大白话读法**：${model.formulaRead}`);
+    lines.push(`\n${formatBlockquote('**大白话读法**：', model.formulaRead)}`);
   }
   if (model.steps?.length) {
     lines.push('\n## 推演步骤\n');

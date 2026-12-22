@@ -29,6 +29,7 @@ import { AutoGrowComposer } from '../components/AutoGrowComposer';
 import { MemoryRecallPill } from '../components/MemoryRecallPill';
 import { MathMarkdown } from '../components/RichBlock';
 import { TurnActionBar } from '../components/TurnActionBar';
+import { AnimatedPresenceState, useAnimatedPresence } from '../components/useAnimatedPresence';
 import { streamChatCompletion } from '../core/ai/client';
 import { exportChatToMarkdown, sanitizeFileName } from '../core/export/markdown-export';
 import { extractMaterialContent } from '../core/ingest/extractor';
@@ -50,6 +51,7 @@ import type {
 
 export interface ChatPageProps {
   initialChatId?: string | null;
+  onConsumedInitialChatId?: () => void;
   onOpenSettings: () => void;
   onOpenExplore: (topicId: string, mode?: ExplorationMode) => void;
 }
@@ -70,6 +72,9 @@ function formatTextLenLabel(sourceType: 'pdf' | 'docx' | 'text', text: string): 
   if (sourceType === 'docx') return `DOCX · ${countLabel}`;
   return `文本 · ${countLabel}`;
 }
+
+const MAX_CHAT_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_CHAT_IMAGES_PER_MSG = 6;
 
 function isImageUploadFile(file: File): boolean {
   if (file.type.startsWith('image/')) return true;
@@ -105,6 +110,8 @@ async function compressChatImage(file: Blob): Promise<string> {
         resolve(rawUrl);
         return;
       }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0, w, h);
       resolve(canvas.toDataURL('image/jpeg', 0.84));
     };
@@ -121,22 +128,32 @@ function summarizeChatTitle(text: string): string {
 
 export const ChatPage: React.FC<ChatPageProps> = ({
   initialChatId,
+  onConsumedInitialChatId,
   onOpenSettings,
   onOpenExplore,
 }) => {
   const { db, addChat, updateChat, deleteChat, togglePinChat, addExploration } = useStore();
   const chats = useMemo(() => sortTasksByPinnedAndRecent(db.chats || []), [db.chats]);
+  const chatsListRef = useRef(db.chats || []);
+  chatsListRef.current = db.chats || [];
 
   const [activeChatId, setActiveChatId] = useState<string | null>(() => {
     if (initialChatId && (db.chats || []).some((c) => c.id === initialChatId)) return initialChatId;
     return sortTasksByPinnedAndRecent(db.chats || [])[0]?.id ?? null;
   });
+  const lastConsumedInitialIdRef = useRef<string | null>(initialChatId ?? null);
 
   useLayoutEffect(() => {
-    if (initialChatId && (db.chats || []).some((c) => c.id === initialChatId)) {
-      setActiveChatId(initialChatId);
+    if (!initialChatId) {
+      lastConsumedInitialIdRef.current = null;
+      return;
     }
-  }, [initialChatId, db.chats]);
+    if (initialChatId !== lastConsumedInitialIdRef.current && (db.chats || []).some((c) => c.id === initialChatId)) {
+      lastConsumedInitialIdRef.current = initialChatId;
+      setActiveChatId(initialChatId);
+      onConsumedInitialChatId?.();
+    }
+  }, [initialChatId, db.chats, onConsumedInitialChatId]);
 
   const activeChat: QuickChatSession | undefined = useMemo(
     () => (db.chats || []).find((c) => c.id === activeChatId),
@@ -168,10 +185,19 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stickBottomRef = useRef(true);
+  const hasMessagesRef = useRef(false);
+  hasMessagesRef.current = Boolean(activeChat && activeChat.messages.length > 0);
+  const sendingLockRef = useRef(false);
+  const chatEpochRef = useRef(0);
+  const attachTasksRef = useRef(0);
 
   useBackLayer(convertMenuOpen, () => setConvertMenuOpen(false), 32);
   useBackLayer(mobileMoreOpen, () => setMobileMoreOpen(false), 30);
   useBackLayer(mobileSidebarOpen, () => setMobileSidebarOpen(false), 22);
+  const mobileSidebarPresence = useAnimatedPresence(mobileSidebarOpen, '--motion-sheet-ms', 320);
+  const desktopSidebarPresence = useAnimatedPresence(desktopSidebarOpen, '--motion-sheet-ms', 320);
+  const mobileMorePresence = useAnimatedPresence(mobileMoreOpen, '--motion-popover-ms', 200);
+  const convertMenuPresence = useAnimatedPresence(convertMenuOpen, '--motion-popover-ms', 200);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -184,16 +210,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const syncScrollNav = () => {
     const el = scrollRef.current;
     if (!el) return;
-    setScrollNav({
-      top: el.scrollTop > 180,
-      bottom: el.scrollHeight - el.clientHeight - el.scrollTop > 180,
-    });
+    const top = el.scrollTop > 180;
+    const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 180;
+    setScrollNav((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
   };
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (stickBottomRef.current) {
+    if (!activeChat || activeChat.messages.length === 0) {
+      el.scrollTop = 0;
+    } else if (stickBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
     syncScrollNav();
@@ -209,7 +236,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (stickBottomRef.current) {
+      if (hasMessagesRef.current && stickBottomRef.current) {
         el.scrollTop = el.scrollHeight;
       }
       syncScrollNav();
@@ -229,7 +256,8 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   };
 
   const handleNewChat = () => {
-    if (streaming) return;
+    if (streaming || sendingLockRef.current) return;
+    chatEpochRef.current += 1;
     setActiveChatId(null);
     setDraft('');
     setPendingAttachments([]);
@@ -284,6 +312,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         signal: ctrl.signal,
         plainMarkdown: true,
         onDelta: (acc) => {
+          if (ctrl.signal.aborted || abortRef.current !== ctrl) return;
           const { displayMarkdown } = splitQuickChatFollowUps(acc);
           updateChat(chatId, (curr) => ({
             ...curr,
@@ -294,6 +323,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           }));
         },
       });
+      if (ctrl.signal.aborted || abortRef.current !== ctrl) return;
       const { displayMarkdown, followUps } = splitQuickChatFollowUps(fullText);
       updateChat(chatId, (curr) => ({
         ...curr,
@@ -311,8 +341,9 @@ export const ChatPage: React.FC<ChatPageProps> = ({
         ),
       }));
     } catch (err) {
-      const msg = (err as Error)?.name === 'AbortError' ? '' : (err as Error)?.message || '这次没有收到回复，请重试。';
-      if (msg) setErrorMsg(msg);
+      const isAbort = (err as Error)?.name === 'AbortError' || ctrl.signal.aborted;
+      const msg = isAbort ? '' : (err as Error)?.message || '这次没有收到回复，请重试。';
+      if (msg && abortRef.current === ctrl) setErrorMsg(msg);
       updateChat(chatId, (curr) => ({
         ...curr,
         messages: curr.messages.map((m) =>
@@ -320,110 +351,128 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             ? {
                 ...m,
                 streaming: false,
-                error: (err as Error)?.name === 'AbortError' ? undefined : msg || '请求已中断',
+                error: isAbort ? undefined : msg || '请求已中断',
               }
             : m
         ),
       }));
     } finally {
-      abortRef.current = null;
-      setStreaming(false);
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+        setStreaming(false);
+      }
     }
   };
 
   const handleSend = async (overrideText?: string) => {
     const cleanText = (overrideText !== undefined ? overrideText : draft).trim();
     const attachList = overrideText !== undefined ? [] : pendingAttachments;
-    if ((!cleanText && attachList.length === 0) || streaming || !ready || attachingStatus) return;
-
-    const now = Date.now();
-    const standaloneImgs = attachList
-      .filter((a) => a.kind === 'image')
-      .flatMap((a) => a.images || []);
-
-    const userMsg: QuickChatMessage = {
-      id: createId('qm_u'),
-      role: 'user',
-      content: cleanText || '请帮我分析附带的文档 / 图片内容。',
-      images: standaloneImgs.length > 0 ? standaloneImgs : undefined,
-      attachments: attachList.length > 0 ? attachList : undefined,
-      createdAt: now,
-    };
-    const assistantMsg: QuickChatMessage = {
-      id: createId('qm_a'),
-      role: 'assistant',
-      content: '',
-      createdAt: now + 1,
-      streaming: true,
-    };
-
-    if (overrideText === undefined) {
-      setDraft('');
-      setPendingAttachments([]);
+    if ((!cleanText && attachList.length === 0) || streaming || sendingLockRef.current || !ready || attachTasksRef.current > 0 || attachingStatus) {
+      return;
     }
 
-    if (!activeChat) {
-      const newChatId = createId('chat');
-      const newSession: QuickChatSession = {
-        id: newChatId,
-        title: summarizeChatTitle(userMsg.attachments?.[0]?.name || userMsg.content),
-        messages: [userMsg, assistantMsg],
-        useMemory: useMemoryDraft,
+    sendingLockRef.current = true;
+    try {
+      const now = Date.now();
+      const standaloneImgs = attachList
+        .filter((a) => a.kind === 'image')
+        .flatMap((a) => a.images || [])
+        .slice(0, MAX_CHAT_IMAGES_PER_MSG);
+
+      const userMsg: QuickChatMessage = {
+        id: createId('qm_u'),
+        role: 'user',
+        content: cleanText || '请帮我分析附带的文档 / 图片内容。',
+        images: standaloneImgs.length > 0 ? standaloneImgs : undefined,
+        attachments: attachList.length > 0 ? attachList : undefined,
         createdAt: now,
-        updatedAt: now,
       };
-      addChat(newSession);
-      setActiveChatId(newChatId);
-      await streamAssistantForSession(newChatId, [userMsg], assistantMsg.id, useMemoryDraft);
-    } else {
-      const nextHistory = [...activeChat.messages, userMsg];
-      updateChat(activeChat.id, (curr) => ({
-        ...curr,
-        title:
-          curr.messages.length === 0 || curr.title === '新对话'
-            ? summarizeChatTitle(userMsg.attachments?.[0]?.name || userMsg.content)
-            : curr.title,
-        updatedAt: now,
-        messages: [...nextHistory, assistantMsg],
-      }));
-      await streamAssistantForSession(activeChat.id, nextHistory, assistantMsg.id, effectiveUseMemory);
+      const assistantMsg: QuickChatMessage = {
+        id: createId('qm_a'),
+        role: 'assistant',
+        content: '',
+        createdAt: now + 1,
+        streaming: true,
+      };
+
+      if (overrideText === undefined) {
+        setDraft('');
+        setPendingAttachments([]);
+      }
+
+      if (!activeChat) {
+        chatEpochRef.current += 1;
+        const newChatId = createId('chat');
+        const newSession: QuickChatSession = {
+          id: newChatId,
+          title: summarizeChatTitle(userMsg.attachments?.[0]?.name || userMsg.content),
+          messages: [userMsg, assistantMsg],
+          useMemory: useMemoryDraft,
+          createdAt: now,
+          updatedAt: now,
+        };
+        addChat(newSession);
+        setActiveChatId(newChatId);
+        await streamAssistantForSession(newChatId, [userMsg], assistantMsg.id, useMemoryDraft);
+      } else {
+        const latestSession = chatsListRef.current.find((c) => c.id === activeChat.id) || activeChat;
+        const nextHistory = [...latestSession.messages, userMsg];
+        updateChat(activeChat.id, (curr) => ({
+          ...curr,
+          title:
+            curr.messages.length === 0 || curr.title === '新对话'
+              ? summarizeChatTitle(userMsg.attachments?.[0]?.name || userMsg.content)
+              : curr.title,
+          updatedAt: now,
+          messages: [...curr.messages, userMsg, assistantMsg],
+        }));
+        await streamAssistantForSession(activeChat.id, nextHistory, assistantMsg.id, effectiveUseMemory);
+      }
+    } finally {
+      sendingLockRef.current = false;
     }
   };
 
   const handleRegenerate = async (msgIdx: number, rephrase = false) => {
-    if (!activeChat || streaming || !ready) return;
-    const prefix = activeChat.messages.slice(0, msgIdx);
-    const prevUser = [...prefix].reverse().find((m) => m.role === 'user');
-    if (!prevUser) return;
+    if (!activeChat || streaming || sendingLockRef.current || !ready) return;
+    sendingLockRef.current = true;
+    try {
+      const latestSession = chatsListRef.current.find((c) => c.id === activeChat.id) || activeChat;
+      const prefix = latestSession.messages.slice(0, msgIdx);
+      const prevUser = [...prefix].reverse().find((m) => m.role === 'user');
+      if (!prevUser) return;
 
-    const effectiveHistory: QuickChatMessage[] = rephrase
-      ? [
-          ...prefix,
-          {
-            id: createId('qm_u'),
-            role: 'user',
-            content: '刚刚那点我还想听更通俗的版本：请换一个更接地气的生活比喻，帮我重新讲一遍。',
-            createdAt: Date.now(),
-          },
-        ]
-      : prefix;
+      const effectiveHistory: QuickChatMessage[] = rephrase
+        ? [
+            ...prefix,
+            {
+              id: createId('qm_u'),
+              role: 'user',
+              content: '刚刚那点我还想听更通俗的版本：请换一个更接地气的生活比喻，帮我重新讲一遍。',
+              createdAt: Date.now(),
+            },
+          ]
+        : prefix;
 
-    const newAiId = createId('qm_a');
-    const newAiMsg: QuickChatMessage = {
-      id: newAiId,
-      role: 'assistant',
-      content: '',
-      createdAt: Date.now(),
-      streaming: true,
-    };
+      const newAiId = createId('qm_a');
+      const newAiMsg: QuickChatMessage = {
+        id: newAiId,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        streaming: true,
+      };
 
-    updateChat(activeChat.id, (curr) => ({
-      ...curr,
-      updatedAt: Date.now(),
-      messages: [...(rephrase ? effectiveHistory : prefix), newAiMsg],
-    }));
+      updateChat(activeChat.id, (curr) => ({
+        ...curr,
+        updatedAt: Date.now(),
+        messages: [...(rephrase ? effectiveHistory : curr.messages.slice(0, msgIdx)), newAiMsg],
+      }));
 
-    await streamAssistantForSession(activeChat.id, effectiveHistory, newAiId, effectiveUseMemory);
+      await streamAssistantForSession(activeChat.id, effectiveHistory, newAiId, effectiveUseMemory);
+    } finally {
+      sendingLockRef.current = false;
+    }
   };
 
   const handleEditUserMessage = (msgIdx: number) => {
@@ -456,11 +505,14 @@ export const ChatPage: React.FC<ChatPageProps> = ({
   const handleAttachUrl = async () => {
     const raw = urlInput.trim();
     if (!raw || fetchingUrl || pendingAttachments.length >= 6) return;
+    const startEpoch = chatEpochRef.current;
     setErrorMsg('');
     setFetchingUrl(true);
+    attachTasksRef.current += 1;
     setAttachingStatus('正在抓取网页文章正文…');
     try {
       const article = await fetchWebArticle(raw);
+      if (chatEpochRef.current !== startEpoch) return;
       const kbLabel = article.charCount >= 1000 ? `${(article.charCount / 1000).toFixed(1)}k 字` : `${article.charCount} 字`;
       setPendingAttachments((prev) => [
         ...prev.slice(0, 5),
@@ -475,59 +527,88 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       setUrlInput('');
       setUrlBarOpen(false);
     } catch (err) {
-      setErrorMsg((err as Error)?.message || '抓取网页失败，请确认链接可访问或直接粘贴文本。');
+      if (chatEpochRef.current === startEpoch) {
+        setErrorMsg((err as Error)?.message || '抓取网页失败，请确认链接可访问或直接粘贴文本。');
+      }
     } finally {
+      attachTasksRef.current = Math.max(0, attachTasksRef.current - 1);
       setFetchingUrl(false);
-      setAttachingStatus('');
+      if (attachTasksRef.current === 0) setAttachingStatus('');
     }
   };
 
   const handleAttachFiles = async (files: FileList | File[] | null) => {
     if (!files || streaming) return;
+    const startEpoch = chatEpochRef.current;
     const slots = Math.max(0, 6 - pendingAttachments.length);
     const picked = Array.from(files).slice(0, slots);
     if (picked.length === 0) return;
 
     setErrorMsg('');
+    attachTasksRef.current += 1;
     const results: QuickChatAttachment[] = [];
-    for (const file of picked) {
-      try {
-        if (isImageUploadFile(file)) {
-          setAttachingStatus(`正在处理图片「${file.name || '截图'}」…`);
-          const url = await compressChatImage(file);
-          results.push({
-            id: createId('att'),
-            name: file.name || '粘贴截图.jpg',
-            kind: 'image',
-            metaLabel: `IMG · ${formatByteLabel(file.size)}`,
-            images: [url],
-          });
-        } else {
-          setAttachingStatus(`正在解析「${file.name}」…`);
-          const buf = await file.arrayBuffer();
-          const out = await extractMaterialContent(
-            { name: file.name, mime: file.type, arrayBuffer: buf },
-            db.settings,
-            (_pct, msg) => setAttachingStatus(msg)
-          );
-          const kind: QuickChatAttachment['kind'] =
-            out.sourceType === 'pdf' || out.sourceType === 'docx' ? out.sourceType : 'text';
-          results.push({
-            id: createId('att'),
-            name: file.name,
-            kind,
-            metaLabel: formatTextLenLabel(kind, out.rawText),
-            extractedText: out.rawText,
-            images: out.images.length ? out.images.slice(0, 3) : undefined,
-          });
+    try {
+      let existingImagesCount = pendingAttachments.reduce((sum, a) => sum + (a.images?.length || 0), 0);
+      for (const file of picked) {
+        if (chatEpochRef.current !== startEpoch) return;
+        if (file.size > MAX_CHAT_FILE_BYTES) {
+          setErrorMsg(`「${file.name}」超过单文件 20 MB 上限，已跳过。`);
+          continue;
         }
-      } catch (err) {
-        setErrorMsg((err as Error)?.message || `解析「${file.name}」失败，请确认文件未损坏或加密。`);
+        try {
+          if (isImageUploadFile(file)) {
+            if (existingImagesCount >= MAX_CHAT_IMAGES_PER_MSG) {
+              setErrorMsg(`单条消息最多附带 ${MAX_CHAT_IMAGES_PER_MSG} 张图片，超出部分已忽略。`);
+              continue;
+            }
+            setAttachingStatus(`正在处理图片「${file.name || '截图'}」…`);
+            const url = await compressChatImage(file);
+            if (chatEpochRef.current !== startEpoch) return;
+            existingImagesCount += 1;
+            results.push({
+              id: createId('att'),
+              name: file.name || '粘贴截图.jpg',
+              kind: 'image',
+              metaLabel: `IMG · ${formatByteLabel(file.size)}`,
+              images: [url],
+            });
+          } else {
+            setAttachingStatus(`正在解析「${file.name}」…`);
+            const buf = await file.arrayBuffer();
+            const out = await extractMaterialContent(
+              { name: file.name, mime: file.type, arrayBuffer: buf },
+              db.settings,
+              (_pct, msg) => {
+                if (chatEpochRef.current === startEpoch) setAttachingStatus(msg);
+              }
+            );
+            if (chatEpochRef.current !== startEpoch) return;
+            const kind: QuickChatAttachment['kind'] =
+              out.sourceType === 'pdf' || out.sourceType === 'docx' ? out.sourceType : 'text';
+            const roomForImgs = Math.max(0, MAX_CHAT_IMAGES_PER_MSG - existingImagesCount);
+            const clippedImgs = out.images.length && roomForImgs > 0 ? out.images.slice(0, Math.min(3, roomForImgs)) : undefined;
+            if (clippedImgs) existingImagesCount += clippedImgs.length;
+            results.push({
+              id: createId('att'),
+              name: file.name,
+              kind,
+              metaLabel: formatTextLenLabel(kind, out.rawText),
+              extractedText: out.rawText,
+              images: clippedImgs,
+            });
+          }
+        } catch (err) {
+          if (chatEpochRef.current === startEpoch) {
+            setErrorMsg((err as Error)?.message || `解析「${file.name}」失败，请确认文件未损坏或加密。`);
+          }
+        }
       }
-    }
-    setAttachingStatus('');
-    if (results.length > 0) {
-      setPendingAttachments((prev) => [...prev, ...results].slice(0, 6));
+      if (chatEpochRef.current === startEpoch && results.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...results].slice(0, 6));
+      }
+    } finally {
+      attachTasksRef.current = Math.max(0, attachTasksRef.current - 1);
+      if (attachTasksRef.current === 0) setAttachingStatus('');
     }
   };
 
@@ -592,9 +673,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
     onOpenExplore(topic.id, targetMode);
   };
 
-  const sessionSidebar = (
+  const renderSessionSidebar = (isMobileDrawer: boolean, motionState?: AnimatedPresenceState) => (
     <aside
-      className={`wl-explore-sidebar wl-chat-sidebar ${mobileSidebarOpen ? 'is-mobile-open' : ''}`}
+      className={`wl-explore-sidebar wl-chat-sidebar ${isMobileDrawer ? 'is-mobile-open' : ''}`}
+      data-motion-state={isMobileDrawer ? motionState : undefined}
+      data-desktop-state={!isMobileDrawer ? desktopSidebarPresence.state : undefined}
+      data-desktop-mounted={!isMobileDrawer ? (desktopSidebarPresence.mounted ? '1' : '0') : undefined}
       aria-label="历史对话列表"
     >
       <div className="wl-pane-header">
@@ -609,7 +693,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
             <Plus size={13} />
             <span>新对话</span>
           </button>
-          {mobileSidebarOpen && (
+          {isMobileDrawer && (
             <button
               type="button"
               className="wl-win-btn"
@@ -642,10 +726,13 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                       value={editingTitle}
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === 'Enter' && editingTitle.trim()) {
                           updateChat(chat.id, (curr) => ({ ...curr, title: editingTitle.trim() }));
                           setEditingChatId(null);
                         } else if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          e.preventDefault();
                           setEditingChatId(null);
                         }
                       }}
@@ -670,7 +757,10 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                       type="button"
                       className="wl-chat-list-main"
                       onClick={() => {
-                        if (streaming) return;
+                        if (streaming || sendingLockRef.current) return;
+                        chatEpochRef.current += 1;
+                        setPendingAttachments([]);
+                        setAttachingStatus('');
                         setActiveChatId(chat.id);
                         setErrorMsg('');
                         setMobileSidebarOpen(false);
@@ -714,7 +804,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                         disabled={streaming && selected}
                         onClick={() => {
                           deleteChat(chat.id);
-                          if (selected) setActiveChatId(null);
+                          if (selected) {
+                            chatEpochRef.current += 1;
+                            setPendingAttachments([]);
+                            setAttachingStatus('');
+                            setActiveChatId(null);
+                          }
                         }}
                       >
                         <Trash2 size={16} />
@@ -790,8 +885,12 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                   <Compass size={14} />
                   <span>转入自由探索</span>
                 </button>
-                {convertMenuOpen && (
-                  <div className="wl-chat-convert-menu wl-card" role="menu">
+                {convertMenuPresence.mounted && (
+                  <div
+                    className="wl-chat-convert-menu wl-card"
+                    data-motion-state={convertMenuPresence.state}
+                    role="menu"
+                  >
                     <button
                       type="button"
                       role="menuitem"
@@ -848,10 +947,20 @@ export const ChatPage: React.FC<ChatPageProps> = ({
           </button>
         </div>
 
-        {mobileMoreOpen && (
+        {mobileMorePresence.mounted && (
           <>
-            <div className="wl-mobile-more-backdrop" aria-hidden="true" onClick={() => setMobileMoreOpen(false)} />
-            <div className="wl-mobile-more-menu" role="menu" aria-label="更多对话操作">
+            <div
+              className="wl-mobile-more-backdrop"
+              data-motion-state={mobileMorePresence.state}
+              aria-hidden="true"
+              onClick={() => setMobileMoreOpen(false)}
+            />
+            <div
+              className="wl-mobile-more-menu"
+              data-motion-state={mobileMorePresence.state}
+              role="menu"
+              aria-label="更多对话操作"
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -904,19 +1013,20 @@ export const ChatPage: React.FC<ChatPageProps> = ({
       </header>
 
       <div className={`wl-explore-workspace wl-chat-workspace ${!desktopSidebarOpen ? 'sidebar-hidden' : ''}`}>
-        {mobileSidebarOpen && typeof document !== 'undefined'
+        {mobileSidebarPresence.mounted && typeof document !== 'undefined'
           ? createPortal(
               <>
                 <div
                   className="wl-mobile-drawer-backdrop"
+                  data-motion-state={mobileSidebarPresence.state}
                   aria-hidden="true"
                   onClick={() => setMobileSidebarOpen(false)}
                 />
-                {sessionSidebar}
+                {renderSessionSidebar(true, mobileSidebarPresence.state)}
               </>,
               document.body
             )
-          : sessionSidebar}
+          : renderSessionSidebar(false)}
 
         <section
           className="wl-teach-pane wl-chat-main"
@@ -1014,7 +1124,17 @@ export const ChatPage: React.FC<ChatPageProps> = ({
 
                     return (
                       <article key={msg.id} className="wl-turn-ai wl-chat-ai-turn">
-                        {msg.memoryRecall && <MemoryRecallPill recall={msg.memoryRecall} />}
+                        {msg.memoryRecall && (
+                          <MemoryRecallPill
+                            recall={msg.memoryRecall}
+                            reExplainDisabled={streaming || !ready}
+                            onReExplainConcept={(concept) =>
+                              void handleSend(
+                                `关于「${concept}」这块我其实还没完全掌握，请不要跳过，帮我细致展开讲清楚。`
+                              )
+                            }
+                          />
+                        )}
                         {msg.streaming && !msg.content ? (
                           <span className="wl-pulse" role="status">
                             正在思索回答…

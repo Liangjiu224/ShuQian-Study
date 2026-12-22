@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { SpringPillBg } from '../components/SpringPillBg';
 import {
   ArrowUpRight,
   BookOpen,
@@ -11,14 +11,21 @@ import {
   FileDown,
   Layers,
   Search,
+  Sparkles,
   Trash2,
 } from '../components/ShuQianIcons';
+import { DailyReviewModal } from '../components/DailyReviewModal';
 import { MemoryStudioSection } from '../components/MemoryStudioSection';
 import { MathInline, MathMarkdown, RichBlock } from '../components/RichBlock';
 import { SpeakButton } from '../components/SpeakButton';
 import { exportMentalModelToMarkdown, sanitizeFileName } from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
-import { advanceReviewSchedule, formatRelativeReview, isDueForReview } from '../core/pedagogy/mastery';
+import {
+  advanceReviewSchedule,
+  buildDailyReviewQueue,
+  formatRelativeReview,
+  isDueForReview,
+} from '../core/pedagogy/mastery';
 import { inferStudyContextLang, isForeignLanguageStudy } from '../core/speech/tts';
 import { triggerFileDownload } from '../core/store/backup';
 import { useStore } from '../core/store/store';
@@ -29,6 +36,7 @@ export interface ModelsPageProps {
   initialFilter?: 'all' | 'due';
   onOpenQuestion?: (materialId: string, questionId: string) => void;
   onOpenExplore?: (topicId: string, lessonId?: string) => void;
+  onOpenSettings?: () => void;
 }
 
 type ModelCategoryFilter = 'all' | 'due' | 'visual' | 'question' | 'explore';
@@ -38,12 +46,25 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   initialFilter,
   onOpenQuestion,
   onOpenExplore,
+  onOpenSettings,
 }) => {
   const { db, updateMentalModel, deleteMentalModel } = useStore();
   const t = getDict(db.settings.appearance.language);
   const [section, setSection] = useState<'models' | 'memory'>(initialTab);
   const [filter, setFilter] = useState<ModelCategoryFilter>(initialFilter || 'all');
   const [query, setQuery] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [dailyReviewOpen, setDailyReviewOpen] = useState(false);
+
+  const dailyReview = useMemo(
+    () =>
+      buildDailyReviewQueue({
+        mentalModels: db.mentalModels,
+        learnerMemories: db.learnerMemories,
+        maxItems: 6,
+      }),
+    [db.mentalModels, db.learnerMemories]
+  );
 
   useEffect(() => {
     if (initialTab) setSection(initialTab);
@@ -167,7 +188,19 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
             </p>
           </div>
 
-          <div className="wl-seg-group" role="tablist" aria-label="思维模型主分类">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {dailyReview.totalDueCount > 0 && (
+              <button
+                type="button"
+                className="wl-btn wl-btn-primary wl-btn-sm"
+                onClick={() => setDailyReviewOpen(true)}
+                title={`立即抽查今日待温习的 ${dailyReview.dueModelCount} 张模型与 ${dailyReview.dueWeakMemoryCount} 条薄弱记忆`}
+              >
+                <Sparkles size={14} />
+                <span className="wl-mono-num">3 分钟每日抽查 ({dailyReview.totalDueCount})</span>
+              </button>
+            )}
+            <div className="wl-seg-group" role="tablist" aria-label="思维模型主分类">
             <button
               type="button"
               role="tab"
@@ -176,6 +209,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px' }}
               onClick={() => setSection('models')}
             >
+              {section === 'models' && <SpringPillBg layoutId="wl-seg-models-main" />}
               <BrainCircuit size={14} />
               <span>收藏夹 ({sorted.length})</span>
             </button>
@@ -187,9 +221,11 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px' }}
               onClick={() => setSection('memory')}
             >
+              {section === 'memory' && <SpringPillBg layoutId="wl-seg-models-main" />}
               <Brain size={14} />
               <span>学习记忆 ({db.learnerMemories?.length || 0})</span>
             </button>
+          </div>
           </div>
         </div>
 
@@ -228,11 +264,9 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                     onClick={() => setFilter(tabItem.id)}
                   >
                     {active && (
-                      <motion.span
+                      <SpringPillBg
                         layoutId="wl-models-subtab-bg"
                         className="wl-subtab-pill-bg"
-                        transition={{ type: 'spring', stiffness: 460, damping: 34, mass: 0.75 }}
-                        aria-hidden="true"
                       />
                     )}
                     <TabIcon size={14} />
@@ -346,12 +380,29 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                       >
                         <FileDown size={14} />
                       </button>
+                      {confirmDeleteId === model.id && (
+                        <button
+                          type="button"
+                          className="wl-btn wl-btn-ghost wl-btn-xs"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          取消
+                        </button>
+                      )}
                       <button
-                        className="wl-icon-hit"
-                        title="移出模型库"
-                        onClick={() => deleteMentalModel(model.id)}
+                        type="button"
+                        className={confirmDeleteId === model.id ? 'wl-btn wl-btn-soft wl-btn-xs' : 'wl-icon-hit'}
+                        title={confirmDeleteId === model.id ? '再次点击确认移出模型库' : '移出模型库'}
+                        onClick={() => {
+                          if (confirmDeleteId !== model.id) {
+                            setConfirmDeleteId(model.id);
+                            return;
+                          }
+                          deleteMentalModel(model.id);
+                          setConfirmDeleteId(null);
+                        }}
                       >
-                        <Trash2 size={16} />
+                        {confirmDeleteId === model.id ? '确认移除' : <Trash2 size={16} />}
                       </button>
                     </div>
                   </div>
@@ -493,11 +544,13 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
                         gap: 8,
                       }}
                     >
-                      <p style={{ margin: 0, fontSize: '0.95rem', color: 'var(--ink)', lineHeight: 1.7 }}>{model.summary}</p>
+                      <p style={{ margin: 0, fontSize: '0.95rem', color: 'var(--ink)', lineHeight: 1.7 }}>
+                        <MathInline text={model.summary} />
+                      </p>
                       {model.keyTakeaway && (
                         <div style={{ fontSize: '0.88rem', color: 'var(--ink-2)', lineHeight: 1.6 }}>
                           <strong>本节小结：</strong>
-                          {model.keyTakeaway}
+                          <MathInline text={model.keyTakeaway} />
                         </div>
                       )}
                     </div>
@@ -560,6 +613,14 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         </>
         )}
       </div>
+
+      <DailyReviewModal
+        open={dailyReviewOpen}
+        onClose={() => setDailyReviewOpen(false)}
+        onOpenQuestion={onOpenQuestion}
+        onOpenExplore={onOpenExplore}
+        onOpenSettings={onOpenSettings}
+      />
     </div>
   );
 };

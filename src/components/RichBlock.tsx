@@ -58,6 +58,7 @@ export interface RichBlockProps {
   block: TeachingBlock;
   compact?: boolean;
   onSelectOption?: (optionText: string) => void;
+  selectedOption?: string;
   onSaveModel?: (payload: {
     title: string;
     summary: string;
@@ -86,12 +87,38 @@ function renderTex(tex: unknown, displayMode: boolean) {
   return katex.renderToString(safe, { displayMode, throwOnError: false, trust: false });
 }
 
+function transformOutsideCodeAndMath(
+  src: string,
+  opts: { maskMath?: boolean },
+  fn: (safeText: string) => string
+): string {
+  if (!src) return src;
+  const masks: string[] = [];
+  const maskToken = (match: string) => {
+    const idx = masks.length;
+    masks.push(match);
+    return `\uE000WLRB${idx}\uE001`;
+  };
+  let work = src
+    .replace(/```[\s\S]*?```/g, maskToken)
+    .replace(/`[^`\n]+`/g, maskToken);
+  if (opts.maskMath) {
+    work = work
+      .replace(/\$\$[\s\S]+?\$\$/g, maskToken)
+      .replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/g, maskToken);
+  }
+  const transformed = fn(work);
+  return masks.length ? transformed.replace(/\uE000WLRB(\d+)\uE001/g, (_m, i: string) => masks[Number(i)] ?? '') : transformed;
+}
+
 // Normalize \(...\) and \[...\] delimiters to $...$ and $$...$$ outside code blocks/spans
 function normalizeMathDelimiters(src: string): string {
   if (!src || (!src.includes('\\(') && !src.includes('\\['))) return src;
-  return src
-    .replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
-    .replace(/\\\(([^\n]+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
+  return transformOutsideCodeAndMath(src, { maskMath: false }, (work) =>
+    work
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
+      .replace(/\\\(([^\n]+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
+  );
 }
 
 // Protect raw `|` inside inline KaTeX math ($|\alpha|^2$, $P(A|B)$) on Markdown table rows so GFM does not split table cells
@@ -147,12 +174,14 @@ export function normalizeCjkBoldDelimiters(src: string): string {
   return work.replace(/\uE000WLMSK(\d+)\uE001/g, (_m, i: string) => masks[Number(i)] ?? '');
 }
 
-// Escape raw HTML/SVG tags leaked in Markdown prose or user quotes so DOMPurify never mounts an unstyled black <rect>
+// Escape raw HTML/SVG tags leaked in Markdown prose or user quotes outside code/math so DOMPurify never mounts an unstyled black <rect>
 function escapeRawSvgHtmlTags(src: string): string {
   if (!src || !src.includes('<')) return src;
-  return src.replace(
-    /<(\/?(?:svg|rect|circle|ellipse|line|polyline|polygon|path|text|tspan|g)\b[^>]*>)/gi,
-    '&lt;$1'
+  return transformOutsideCodeAndMath(src, { maskMath: true }, (work) =>
+    work.replace(
+      /<(\/?(?:svg|rect|circle|ellipse|line|polyline|polygon|path|text|tspan|g)\b[^>]*>)/gi,
+      '&lt;$1'
+    )
   );
 }
 
@@ -776,6 +805,7 @@ function DiagramLightbox({ open, onClose, title, alt, html, stepFilter }: Diagra
     | null
   >(null);
   const lastTapRef = useRef(0);
+  const lightboxWheelRef = useRef<(dy: number) => void>(() => {});
 
   useEffect(() => {
     if (!open) return;
@@ -787,6 +817,17 @@ function DiagramLightbox({ open, onClose, title, alt, html, stepFilter }: Diagra
   }, [open, html]);
 
   useBackLayer(open, onClose, 40);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!open || !el) return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      lightboxWheelRef.current(ev.deltaY);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !stageRef.current) return;
@@ -814,6 +855,7 @@ function DiagramLightbox({ open, onClose, title, alt, html, stepFilter }: Diagra
       setOffset({ x: 0, y: 0 });
     }
   };
+  lightboxWheelRef.current = (dy: number) => zoomTo(scale + (dy < 0 ? 0.25 : -0.25));
 
   const resetView = () => {
     setScale(1);
@@ -908,10 +950,6 @@ function DiagramLightbox({ open, onClose, title, alt, html, stepFilter }: Diagra
           ref={stageRef}
           className="wl-diagram-lightbox-stage"
           title="双指捏合或滚轮缩放 · 放大或横屏时可单指拖动 · 双击切换 1× / 2×"
-          onWheel={(e) => {
-            e.preventDefault();
-            zoomTo(scale + (e.deltaY < 0 ? 0.25 : -0.25));
-          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -1387,29 +1425,42 @@ function SourceCitationCard({ block }: { block: SourceBlock }) {
                             <CheckCircle2 size={13} />
                             <span>已交叉核验</span>
                           </span>
-                          {topPaper && (
-                            <a
-                              href={topPaper.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="wl-source-verify-link"
-                            >
-                              OpenAlex：{topPaper.title}
-                              {topPaper.year ? ` (${topPaper.year})` : ''}
-                              <ExternalLink size={11} />
-                            </a>
-                          )}
-                          {wiki && (
-                            <a
-                              href={wiki.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="wl-source-verify-link"
-                            >
-                              维基百科：{wiki.title}
-                              <ExternalLink size={11} />
-                            </a>
-                          )}
+                          {topPaper && (() => {
+                            const safePaperUrl = sanitizeExternalHref(topPaper.url);
+                            return safePaperUrl ? (
+                              <a
+                                href={safePaperUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="wl-source-verify-link"
+                              >
+                                OpenAlex：{topPaper.title}
+                                {topPaper.year ? ` (${topPaper.year})` : ''}
+                                <ExternalLink size={11} />
+                              </a>
+                            ) : (
+                              <span className="wl-source-verify-link">
+                                OpenAlex：{topPaper.title}
+                                {topPaper.year ? ` (${topPaper.year})` : ''}
+                              </span>
+                            );
+                          })()}
+                          {wiki && (() => {
+                            const safeWikiUrl = sanitizeExternalHref(wiki.url);
+                            return safeWikiUrl ? (
+                              <a
+                                href={safeWikiUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="wl-source-verify-link"
+                              >
+                                维基百科：{wiki.title}
+                                <ExternalLink size={11} />
+                              </a>
+                            ) : (
+                              <span className="wl-source-verify-link">维基百科：{wiki.title}</span>
+                            );
+                          })()}
                         </div>
                       ) : (
                         <span className="wl-source-verify-status">
@@ -1459,9 +1510,19 @@ function SourceCitationCard({ block }: { block: SourceBlock }) {
   );
 }
 
+export function computeStableStepsKey(title: string | undefined, svg: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < svg.length; i++) {
+    hash ^= svg.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${title || ''}:${svg.length}:${(hash >>> 0).toString(16)}`;
+}
+
 function BlockContent({
   block,
   onSelectOption,
+  selectedOption,
   onOpenVerify,
   onPracticeSimilar,
   onNextStep,
@@ -1572,17 +1633,31 @@ function BlockContent({
         <section className="wl-check-card">
           <MathMarkdown content={block.prompt} foreignLang={contextLang} />
           <div className="wl-check-options">
-            {block.options.map((opt, i) => (
-              <button
-                key={i}
-                type="button"
-                className="wl-check-pill"
-                disabled={disabled || !onSelectOption}
-                onClick={() => onSelectOption?.(opt)}
-              >
-                <MathInline text={opt} foreignLang={contextLang} />
-              </button>
-            ))}
+            {block.options.map((opt, i) => {
+              const isSelected = Boolean(selectedOption && selectedOption === opt);
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  className={isSelected ? 'wl-check-pill is-selected wl-btn-soft' : 'wl-check-pill'}
+                  aria-pressed={isSelected}
+                  style={
+                    isSelected
+                      ? {
+                          borderColor: 'var(--accent)',
+                          background: 'var(--accent-soft)',
+                          color: 'var(--ink)',
+                          fontWeight: 600,
+                        }
+                      : undefined
+                  }
+                  disabled={disabled || !onSelectOption}
+                  onClick={() => onSelectOption?.(opt)}
+                >
+                  <MathInline text={opt} foreignLang={contextLang} />
+                </button>
+              );
+            })}
           </div>
         </section>
       );
@@ -1604,7 +1679,7 @@ function BlockContent({
         case 'steps':
           return (
             <StepsCard
-              key={block.svg}
+              key={computeStableStepsKey(block.title, block.svg)}
               block={block}
               disabled={disabled}
               contextLang={contextLang}

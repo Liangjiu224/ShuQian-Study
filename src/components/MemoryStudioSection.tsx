@@ -1,16 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import { AutoGrowField } from './AutoGrowField';
+import { MemoryUndoToast } from './MemoryUndoToast';
+import { MathInline } from './RichBlock';
+import { SpringPillBg } from './SpringPillBg';
 import {
   ArrowUpRight,
   Brain,
   CheckCircle2,
+  Lock,
   Plus,
   RotateCcw,
   Search,
   Sparkles,
   Trash2,
 } from './ShuQianIcons';
-import { useStore } from '../core/store/store';
+import { MemoryDemoteUndoSnapshot, useStore } from '../core/store/store';
 import type { LearnerMemoryItem, MemoryCategory } from '../core/types';
 
 type MemoryFilter = 'all' | MemoryCategory;
@@ -32,7 +36,16 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
   onOpenQuestion,
   onOpenExplore,
 }) => {
-  const { db, updateSettings, upsertMemories, updateMemoryItem, deleteMemoryItem, clearMemories } = useStore();
+  const {
+    db,
+    updateSettings,
+    upsertMemories,
+    updateMemoryItem,
+    markMemoryNotMastered,
+    undoMarkMemoryNotMastered,
+    deleteMemoryItem,
+    clearMemories,
+  } = useStore();
   const memories = db.learnerMemories || [];
   const enabled = db.settings.memory?.enabled !== false;
 
@@ -43,6 +56,7 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
   const [newConcept, setNewConcept] = useState('');
   const [newDetail, setNewDetail] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [undoSnap, setUndoSnap] = useState<MemoryDemoteUndoSnapshot | null>(null);
 
   const counts = useMemo(() => {
     let mastered = 0;
@@ -86,11 +100,17 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
 
   const handleToggleCategory = (item: LearnerMemoryItem) => {
     if (item.category === 'habit') return;
-    const nextCat: MemoryCategory = item.category === 'mastered' ? 'weak' : 'mastered';
+    if (item.category === 'mastered') {
+      const snap = markMemoryNotMastered({ memoryId: item.id });
+      if (snap) setUndoSnap(snap);
+      return;
+    }
     updateMemoryItem(item.id, {
-      category: nextCat,
-      confidence: nextCat === 'mastered' ? 4 : 2,
+      category: 'mastered',
+      confidence: 4,
       source: 'manual',
+      manualLock: { category: 'mastered', lockedAt: Date.now() },
+      nextMemoryReviewAt: undefined,
     });
   };
 
@@ -120,6 +140,7 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
         >
           <input
             type="checkbox"
+            style={{ accentColor: 'var(--accent)' }}
             checked={enabled}
             onChange={(e) =>
               updateSettings((prev) => ({
@@ -155,6 +176,7 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
               className={`wl-seg-btn ${filter === tab.id ? 'active' : ''}`}
               onClick={() => setFilter(tab.id)}
             >
+              {filter === tab.id && <SpringPillBg layoutId="wl-seg-memory-filter" />}
               {tab.label}
             </button>
           ))}
@@ -169,7 +191,7 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
             <input
               className="wl-input"
               style={{ padding: '6px 10px 6px 29px', fontSize: 12.5 }}
-              placeholder="检索记住的知识点或习惯…"
+              placeholder="检索知识点或习惯…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -330,6 +352,16 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
                       {item.subject}
                     </span>
                     <strong style={{ fontSize: 13.5 }}>{item.concept}</strong>
+                    {item.category === 'weak' && item.manualLock?.category === 'weak' && (
+                      <span
+                        className="wl-tag warn"
+                        style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                        title="已开启防自动覆盖锁，仅在你显式通过抽查/复述或手动确认后才会升回已掌握"
+                      >
+                        <Lock size={10} />
+                        <span>待巩固锁定</span>
+                      </span>
+                    )}
                     {item.hitCount > 1 && (
                       <span style={{ fontSize: 11.5, color: 'var(--ink-3)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         <Sparkles size={11} /> 实战强化 {item.hitCount} 次
@@ -341,7 +373,9 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>{item.detail}</div>
+                  <div style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
+                    <MathInline text={item.detail} />
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -372,13 +406,24 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
                   {item.category !== 'habit' && (
                     <button
                       type="button"
-                      className="wl-btn wl-btn-ghost wl-btn-xs"
-                      style={{ fontSize: 11.5, padding: '3px 9px' }}
+                      className={
+                        item.category === 'mastered'
+                          ? 'wl-btn wl-btn-not-mastered wl-btn-xs'
+                          : 'wl-btn wl-btn-ghost wl-btn-xs'
+                      }
                       onClick={() => handleToggleCategory(item)}
-                      title={item.category === 'mastered' ? '改标为还需巩固/易错' : '改标为已稳固掌握（下次跳过重复铺垫）'}
+                      title={
+                        item.category === 'mastered'
+                          ? '改标为还没掌握：后续讲题将重新细讲，并立即加入今日待温习'
+                          : '改标为已稳固掌握（下次跳过重复铺垫）'
+                      }
                     >
-                      {item.category === 'mastered' ? <RotateCcw size={12} /> : <CheckCircle2 size={12} color="var(--ok)" />}
-                      <span>{item.category === 'mastered' ? '标为易错' : '标为已掌握'}</span>
+                      {item.category === 'mastered' ? (
+                        <RotateCcw size={12} />
+                      ) : (
+                        <CheckCircle2 size={12} color="var(--ok)" />
+                      )}
+                      <span>{item.category === 'mastered' ? '我还没掌握' : '标为已掌握'}</span>
                     </button>
                   )}
                   <button
@@ -395,6 +440,12 @@ export const MemoryStudioSection: React.FC<MemoryStudioSectionProps> = ({
           })}
         </div>
       )}
+
+      <MemoryUndoToast
+        snapshot={undoSnap}
+        onUndo={(snap) => undoMarkMemoryNotMastered(snap)}
+        onDismiss={() => setUndoSnap(null)}
+      />
     </section>
   );
 };

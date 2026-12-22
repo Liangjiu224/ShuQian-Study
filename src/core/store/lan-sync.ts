@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import { isMobileNative } from '../platform';
+import { appFetch } from '../platform';
 import type { WarmLampDatabase } from '../types';
 import {
   createDatabaseBackupJson,
@@ -192,7 +193,7 @@ async function createDefaultTransport(): Promise<LanSyncTransport> {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
       try {
-        const res = await fetch(url, {
+        const res = await appFetch(url, {
           method: 'GET',
           headers,
           signal: ctrl?.signal,
@@ -213,7 +214,7 @@ async function createDefaultTransport(): Promise<LanSyncTransport> {
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 20000) : null;
       try {
-        const res = await fetch(url, {
+        const res = await appFetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify(body),
@@ -303,8 +304,10 @@ export async function performLanTwoWaySync(params: {
       memories: Math.max(0, merged.stats.memories - (params.currentDb.learnerMemories || []).length),
     };
 
-    // 3. Push merged snapshot back to desktop so desktop also merges mobile-only records
-    const mergedBackupJson = createDatabaseBackupJson(merged.db, { includeApiKeys });
+    // 3. Push merged snapshot back to desktop so desktop also merges mobile-only records.
+    // SECURITY: Never push plaintext API keys back unless BOTH peer opted in AND local user opted in.
+    const effectivePushKeys = Boolean(includeApiKeys) && Boolean(parsedPeer.includesApiKeys);
+    const mergedBackupJson = createDatabaseBackupJson(merged.db, { includeApiKeys: effectivePushKeys });
     let pushedBack = false;
     try {
       const pushRes = await transport.postJson(syncUrl, headers, { backupJson: mergedBackupJson });

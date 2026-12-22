@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion, MotionConfig } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import { BackgroundPattern } from './components/BackgroundPattern';
 import { ConceptCardModal } from './components/ConceptCardModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
@@ -11,10 +11,12 @@ import { createId, mergeReanalyzedQuestions, runMaterialIngestionPipeline } from
 import { consumeTopBackLayer } from './core/navigation/back-stack';
 import { isMobileNative } from './core/platform';
 import { speechController } from './core/speech/tts';
+import { parseDatabaseBackup } from './core/store/backup';
+import { getLanSyncHostOptions, publishLanSyncHostMerged } from './core/store/lan-sync-state';
 import { StoreProvider, useStore } from './core/store/store';
 import { isAppearanceDark, normalizeAppearance, resolveAppearanceVars } from './core/theme/themes';
 import { checkGithubReleaseUpdate } from './core/update-check';
-import { StudyMaterial } from './core/types';
+import { SettingsSectionId, StudyMaterial } from './core/types';
 import { ChatPage } from './pages/ChatPage';
 import { ExplorePage } from './pages/ExplorePage';
 import { HomePage } from './pages/HomePage';
@@ -28,7 +30,7 @@ type RouteState =
   | { view: 'explore'; topicId?: string | null; initialMode?: 'roadmap' | 'concept' | 'example'; initialLessonId?: string; initialGoal?: string }
   | { view: 'chat'; chatId?: string | null }
   | { view: 'models'; tab?: 'models' | 'memory'; filter?: 'all' | 'due' }
-  | { view: 'settings'; tab?: 'appearance' | 'api' }
+  | { view: 'settings'; tab?: SettingsSectionId }
   | { view: 'material'; materialId: string }
   | { view: 'study'; materialId: string; questionId: string };
 
@@ -45,7 +47,7 @@ function routeOrder(r: RouteState): number {
 }
 
 const WarmLampInner: React.FC = () => {
-  const { db, loaded, addMaterial, updateMaterial } = useStore();
+  const { db, loaded, addMaterial, updateMaterial, importBackupData } = useStore();
   const [route, setRouteState] = useState<RouteState>({ view: 'home' });
   const [transitionInfo, setTransitionInfo] = useState<{ nonce: number; dir: RouteDirection }>({
     nonce: 0,
@@ -73,6 +75,27 @@ const WarmLampInner: React.FC = () => {
       setExploreInRoom(false);
     }
   }, [route.view]);
+
+  // Top-level LAN sync peer-merge listener so closing LanSyncModal never drops mobile syncs while host is active
+  const importBackupDataRef = useRef(importBackupData);
+  importBackupDataRef.current = importBackupData;
+  useEffect(() => {
+    if (!window.warmlamp?.onLanSyncPeerMerged) return;
+    return window.warmlamp.onLanSyncPeerMerged((payload) => {
+      const parsed = parseDatabaseBackup(payload.backupJson);
+      if (!parsed.ok) return;
+      const opts = getLanSyncHostOptions();
+      const stats = importBackupDataRef.current(parsed.data, {
+        mode: 'merge',
+        importSettings: opts.importSettings,
+        importApiKeys: opts.includeApiKeys && Boolean(parsed.includesApiKeys),
+      });
+      publishLanSyncHostMerged({
+        at: payload.receivedAt || Date.now(),
+        stats,
+      });
+    });
+  }, []);
 
   // Silent background GitHub Releases update check (cached 12h, zero startup popups; displayed gently in Settings only)
   useEffect(() => {
@@ -218,6 +241,7 @@ const WarmLampInner: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('mouseup', onMouseUp);
 
+    let alive = true;
     let removeListener: (() => Promise<void>) | undefined;
     if (isMobileNative()) {
       import('@capacitor/app')
@@ -225,12 +249,17 @@ const WarmLampInner: React.FC = () => {
           const handle = await CapApp.addListener('backButton', () => {
             handleBackNavigation(true);
           });
-          removeListener = () => handle.remove();
+          if (!alive) {
+            void handle.remove().catch(() => {});
+          } else {
+            removeListener = () => handle.remove();
+          }
         })
         .catch(() => {});
     }
 
     return () => {
+      alive = false;
       delete win.__shuqianTriggerBack;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mouseup', onMouseUp);
@@ -241,17 +270,35 @@ const WarmLampInner: React.FC = () => {
 
   const setRoute = (next: RouteState) => {
     speechController.stop();
-    setRouteState((prev) => {
-      const prevOrder = routeOrder(prev);
-      const nextOrder = routeOrder(next);
-      const dir: RouteDirection =
-        nextOrder > prevOrder ? 'forward' : nextOrder < prevOrder ? 'backward' : 'fade';
-      setTransitionInfo((t) => ({ nonce: t.nonce + 1, dir }));
-      return next;
-    });
+    const prev = routeRef.current;
+    const prevOrder = routeOrder(prev);
+    const nextOrder = routeOrder(next);
+    const dir: RouteDirection =
+      nextOrder > prevOrder ? 'forward' : nextOrder < prevOrder ? 'backward' : 'fade';
+    setRouteState(next);
+    setTransitionInfo((t) => ({ nonce: t.nonce + 1, dir }));
   };
 
   const analyzing = useRef(new Set<string>());
+  const ingestControllersRef = useRef(new Map<string, AbortController>());
+
+  useEffect(() => {
+    const existingIds = new Set(db.materials.map((m) => m.id));
+    for (const [matId, ctrl] of ingestControllersRef.current.entries()) {
+      if (!existingIds.has(matId)) {
+        ctrl.abort();
+        ingestControllersRef.current.delete(matId);
+        analyzing.current.delete(matId);
+      }
+    }
+  }, [db.materials]);
+
+  useEffect(() => () => {
+    for (const ctrl of ingestControllersRef.current.values()) {
+      ctrl.abort();
+    }
+    ingestControllersRef.current.clear();
+  }, []);
 
   const activeNavTab: NavTab =
     route.view === 'explore'
@@ -265,7 +312,10 @@ const WarmLampInner: React.FC = () => {
             : 'home';
 
   const handleNavigateTab = (tab: NavTab) => {
-    if (tab === 'explore') setRoute({ view: 'explore', topicId: null });
+    if (tab === 'explore') {
+      if (exploreInRoomRef.current) setCloseExploreSignal((s) => s + 1);
+      setRoute({ view: 'explore', topicId: null });
+    }
     else if (tab === 'chat') setRoute({ view: 'chat', chatId: null });
     else if (tab === 'settings') setRoute({ view: 'settings', tab: 'appearance' });
     else setRoute({ view: tab });
@@ -293,14 +343,32 @@ const WarmLampInner: React.FC = () => {
     addMaterial(initialMaterial);
     setRoute({ view: 'home' });
 
-    runMaterialIngestionPipeline(matId, input, db.settings, {
-      onUpdate: (patch) => updateMaterial(matId, patch),
+    const ctrl = new AbortController();
+    analyzing.current.add(matId);
+    ingestControllersRef.current.set(matId, ctrl);
+    void runMaterialIngestionPipeline(
+      matId,
+      input,
+      db.settings,
+      {
+        onUpdate: (patch) => {
+          if (!ctrl.signal.aborted) updateMaterial(matId, patch);
+        },
+      },
+      ctrl.signal
+    ).finally(() => {
+      if (ingestControllersRef.current.get(matId) === ctrl) {
+        ingestControllersRef.current.delete(matId);
+      }
+      analyzing.current.delete(matId);
     });
   };
 
   const handleReanalyzeMaterial = async (mat: StudyMaterial) => {
     if (!mat.rawExtractedText || analyzing.current.has(mat.id)) return;
+    const ctrl = new AbortController();
     analyzing.current.add(mat.id);
+    ingestControllersRef.current.set(mat.id, ctrl);
     try {
       await runMaterialIngestionPipeline(
         mat.id,
@@ -312,7 +380,8 @@ const WarmLampInner: React.FC = () => {
         },
         db.settings,
         {
-          onUpdate: (patch) =>
+          onUpdate: (patch) => {
+            if (ctrl.signal.aborted) return;
             updateMaterial(mat.id, (current) => ({
               ...patch,
               sourceImages: current.sourceImages,
@@ -321,10 +390,15 @@ const WarmLampInner: React.FC = () => {
               questions: patch.questions
                 ? mergeReanalyzedQuestions(current.questions, patch.questions)
                 : current.questions,
-            })),
-        }
+            }));
+          },
+        },
+        ctrl.signal
       );
     } finally {
+      if (ingestControllersRef.current.get(mat.id) === ctrl) {
+        ingestControllersRef.current.delete(mat.id);
+      }
       analyzing.current.delete(mat.id);
     }
   };
@@ -345,6 +419,9 @@ const WarmLampInner: React.FC = () => {
       return (
         <ChatPage
           initialChatId={route.chatId}
+          onConsumedInitialChatId={() =>
+            setRouteState((prev) => (prev.view === 'chat' && prev.chatId ? { view: 'chat', chatId: undefined } : prev))
+          }
           onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
           onOpenExplore={(topicId, mode) => setRoute({ view: 'explore', topicId, initialMode: mode })}
         />
@@ -379,6 +456,7 @@ const WarmLampInner: React.FC = () => {
           onOpenExplore={(topicId, lessonId) =>
             setRoute({ view: 'explore', topicId, initialLessonId: lessonId })
           }
+          onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
         />
       );
     }
@@ -395,6 +473,7 @@ const WarmLampInner: React.FC = () => {
               setRoute({ view: 'study', materialId: mat.id, questionId: qId })
             }
             onReanalyze={handleReanalyzeMaterial}
+            onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
           />
         );
       }
@@ -426,7 +505,9 @@ const WarmLampInner: React.FC = () => {
         onOpenQuestion={(materialId, questionId) =>
           setRoute({ view: 'study', materialId, questionId })
         }
-        onOpenExplore={(topicId) => setRoute({ view: 'explore', topicId: topicId ?? null })}
+        onOpenExplore={(topicId, lessonId) =>
+          setRoute({ view: 'explore', topicId: topicId ?? null, initialLessonId: lessonId })
+        }
         onOpenModels={(tab, filter) => setRoute({ view: 'models', tab, filter })}
         onOpenSettings={() => setRoute({ view: 'settings', tab: 'api' })}
       />
@@ -439,14 +520,6 @@ const WarmLampInner: React.FC = () => {
 
   const effAppearance = normalizeAppearance(db.settings.appearance);
   const ambientOn = effAppearance.ambientMotion !== false;
-  const isDepthRoute = route.view === 'material' || route.view === 'study';
-  const viewInitial = !ambientOn
-    ? { opacity: 1 }
-    : transitionInfo.dir === 'forward'
-      ? { opacity: 0, x: isDepthRoute ? 18 : 10, scale: isDepthRoute ? 0.992 : 1 }
-      : transitionInfo.dir === 'backward'
-        ? { opacity: 0, x: isDepthRoute ? -18 : -10, scale: isDepthRoute ? 1.006 : 1 }
-        : { opacity: 0 };
 
   return (
     <div className="wl-app" data-mobile-immersive={mobileImmersive ? '1' : '0'}>
@@ -467,21 +540,14 @@ const WarmLampInner: React.FC = () => {
             aria-hidden="true"
           />
         )}
-        <motion.div
+        <div
           key={routeKey}
           className="wl-view-enter"
           data-dir={transitionInfo.dir}
-          initial={transitionInfo.nonce === 0 ? false : viewInitial}
-          animate={{ opacity: 1, x: 0, scale: 1 }}
-          transition={
-            ambientOn
-              ? { duration: isDepthRoute ? 0.28 : 0.22, ease: [0.22, 1, 0.36, 1] }
-              : { duration: 0 }
-          }
-          style={{ willChange: 'auto' }}
+          data-route-anim={ambientOn && transitionInfo.nonce > 0 ? '1' : '0'}
         >
           {loaded ? renderViewport() : null}
-        </motion.div>
+        </div>
       </div>
       <MobileBottomNav activeTab={activeNavTab} onNavigate={handleNavigateTab} />
       <UploadModal

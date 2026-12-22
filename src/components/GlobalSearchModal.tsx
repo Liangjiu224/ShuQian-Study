@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, Brain, BrainCircuit, Compass, MessageCircle, Search, X, Zap } from './ShuQianIcons';
+import { SpringPillBg } from './SpringPillBg';
+import { useAnimatedPresence } from './useAnimatedPresence';
 import { useBackLayer } from '../core/navigation/back-stack';
 import { GlobalSearchKind, GlobalSearchResult, searchWorkspace } from '../core/search/global-search';
 import { useStore } from '../core/store/store';
@@ -69,7 +71,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
     setActiveIndex(0);
   }, [query, filter]);
 
-  if (!open || typeof document === 'undefined') return null;
+  const modalPresence = useAnimatedPresence(open, '--motion-modal-ms', 260);
+
+  if (!modalPresence.mounted || typeof document === 'undefined') return null;
 
   const choose = (item: GlobalSearchResult | undefined) => {
     if (!item) return;
@@ -80,6 +84,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   return createPortal(
     <div
       className="wl-modal-backdrop wl-search-backdrop"
+      data-motion-state={modalPresence.state}
       role="dialog"
       aria-modal="true"
       aria-label="全库快捷搜索"
@@ -142,6 +147,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               className={`wl-seg-btn ${filter === t.id ? 'active' : ''}`}
               onClick={() => setFilter(t.id)}
             >
+              {filter === t.id && <SpringPillBg layoutId="wl-seg-global-search-filter" />}
               {t.label}
             </button>
           ))}

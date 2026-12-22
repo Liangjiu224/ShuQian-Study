@@ -1,8 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { SpringPillBg } from '../components/SpringPillBg';
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Award,
   Bookmark,
@@ -10,6 +12,7 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Compass,
   FileCode2,
@@ -34,11 +37,13 @@ import { AutoGrowComposer } from '../components/AutoGrowComposer';
 import { AutoGrowField } from '../components/AutoGrowField';
 import { KnowledgeMapModal } from '../components/KnowledgeMapModal';
 import { LearningPlanGraph } from '../components/LearningPlanGraph';
+import { MemoryRecallPill } from '../components/MemoryRecallPill';
 import { QuickHintsBar } from '../components/QuickHintsBar';
 import { MathInline, RichBlock, type RichBlockProps } from '../components/RichBlock';
 import { SelectionToolbar, type SelectionMenuState } from '../components/SelectionToolbar';
 import { SideBranchDrawer } from '../components/SideBranchDrawer';
 import { SmoothAccordion, SmoothCollapse } from '../components/SmoothCollapse';
+import { AnimatedPresenceState, useAnimatedPresence } from '../components/useAnimatedPresence';
 import { TurnActionBar } from '../components/TurnActionBar';
 import { TurnCheckGroup } from '../components/TurnCheckGroup';
 import { VerifyModal } from '../components/VerifyModal';
@@ -58,14 +63,16 @@ import { fetchWebArticle } from '../core/ingest/url-reader';
 import { useBackLayer } from '../core/navigation/back-stack';
 import { createInitialReviewSchedule } from '../core/pedagogy/mastery';
 import {
-  buildMemoryContextForPrompt,
+  buildMemoryContextWithRecall,
   deriveLocalHandoffNote,
   distillTurnMemoriesWithAi,
   extractLocalMemorySignals,
+  safeTruncateWithMath,
 } from '../core/pedagogy/memory';
 import {
   buildConceptExtensionsPrompt, buildExploreCoPlanPrompt, buildExploreConceptPrompt,
   buildExploreLessonTeachPrompt, buildExploreRoadmapGenPrompt, buildSideBranchPrompt,
+  computeCoPlanProgress,
 } from '../core/pedagogy/prompts';
 import {
   computeSmartEntryScrollTop,
@@ -87,7 +94,7 @@ import { normalizeAppearance } from '../core/theme/themes';
 import type {
   CheckBlock,
   ConceptExtension, ConceptNode, ExplorationMode, ExplorationTopic, ForeignTargetLang,
-  HintsBlock, ProviderConfig,
+  HintsBlock, MemoryRecallSummary, ProviderConfig,
   RoadmapLesson, RoadmapStage, SideBranch, TeachingTurn,
 } from '../core/types';
 
@@ -737,6 +744,130 @@ function Lobby({
     </div>
   );
 
+  const renderFootprintsSection = () => (
+    <section>
+      <div className="wl-section-head" style={isClean4A ? { margin: '20px 0 12px' } : undefined}>
+        <h2>我的探索足迹</h2>
+        {(db.explorations.length > 0 || db.mentalModels.length > 0) && (
+          <button
+            type="button"
+            className="wl-btn wl-btn-ghost wl-btn-sm"
+            onClick={() => setKmapOpen(true)}
+            title="把探索主题与思维模型按领域织成一张可点击的知识地图"
+          >
+            <Network size={14} />
+            <span>全局知识地图</span>
+            <span className="wl-mono-num" style={{ fontSize: '0.78rem', opacity: 0.8 }}>
+              {db.explorations.length + db.mentalModels.length}
+            </span>
+          </button>
+        )}
+      </div>
+      {!db.explorations.length && (
+        <p style={muted}>开启一个主题或实例后，可以在这里接着上次读到的地方继续。</p>
+      )}
+      <div className={isClean4A ? 'wl-material-grid wl-grid-4a-2col' : 'wl-material-grid'}>
+        {sortTasksByPinnedAndRecent(db.explorations).map((topic) => {
+          const summaryText = topic.overview || topic.initialGoal;
+          return (
+            <article
+              key={topic.id}
+              className={isClean4A ? 'wl-material-card wl-card-4a' : 'wl-material-card'}
+              onClick={() => onOpen(topic.id)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {topic.pinned && <span className="wl-tag accent">置顶</span>}
+                  <span className="wl-tag accent">
+                    {topic.mode === 'concept' ? '概念漫游' : topic.mode === 'example' ? '实例研学' : '系统路线'}
+                  </span>
+                  {topic.domain && <span className={isClean4A ? 'wl-tag ok' : 'wl-tag'}>{topic.domain}</span>}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={`wl-icon-hit ${topic.pinned ? 'is-pinned' : ''}`}
+                    title={topic.pinned ? '取消置顶' : '置顶此探索'}
+                    aria-label={topic.pinned ? '取消置顶' : '置顶此探索'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePinExploration(topic.id);
+                    }}
+                  >
+                    <Pin size={16} />
+                  </button>
+                  {deleting === topic.id && (
+                    <button
+                      type="button"
+                      className="wl-icon-hit"
+                      style={{ width: 'auto', padding: '0 8px', fontSize: 12, color: 'var(--ink-2)' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleting(null);
+                      }}
+                    >
+                      取消
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wl-icon-hit"
+                    title={deleting === topic.id ? '确认删除探索' : '删除探索'}
+                    aria-label="删除探索"
+                    style={{
+                      color: deleting === topic.id ? 'var(--err)' : undefined,
+                      width: deleting === topic.id ? 'auto' : undefined,
+                      padding: deleting === topic.id ? '0 8px' : undefined,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (deleting !== topic.id) {
+                        setDeleting(topic.id);
+                        return;
+                      }
+                      deleteExploration(topic.id);
+                      setDeleting(null);
+                    }}
+                  >
+                    {deleting === topic.id ? '确认删除' : <Trash2 size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ fontWeight: 700, fontSize: '1.0rem', lineHeight: 1.4 }}>{topic.title}</div>
+              {summaryText && (
+                <div
+                  className={isClean4A ? 'wl-truncate-1' : undefined}
+                  title={summaryText}
+                  style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.5 }}
+                >
+                  {summaryText}
+                </div>
+              )}
+
+              <div style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, fontSize: 12.5 }}>
+                <span style={{ color: 'var(--ink-3)' }}>{formatTopicProgress(topic)}</span>
+                <span style={{ color: 'var(--accent)', fontWeight: 700 }}>继续探索 →</span>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const knowledgeModal = (
+    <KnowledgeMapModal
+      open={kmapOpen}
+      onClose={() => setKmapOpen(false)}
+      onOpenExploreTopic={(topicId) => onOpen(topicId)}
+      onOpenModels={onOpenModels}
+    />
+  );
+
   if (isClean4A) {
     return (
       <main className="wl-scroll-page">
@@ -770,7 +901,10 @@ function Lobby({
                   className={`wl-mode-pill-4a ${mode === item.value ? 'active' : ''}`}
                   onClick={() => setMode(item.value)}
                 >
-                  {item.label}
+                  {mode === item.value && (
+                    <SpringPillBg layoutId="wl-mode-explore-start" className="wl-mode-pill-bg" />
+                  )}
+                  <span>{item.label}</span>
                 </button>
               ))}
               {onOpenConceptCard && (
@@ -856,124 +990,8 @@ function Lobby({
             {startActionsBlock}
           </section>
 
-          <section>
-            <div className="wl-section-head" style={{ margin: '20px 0 12px' }}>
-              <h2>我的探索足迹</h2>
-              {(db.explorations.length > 0 || db.mentalModels.length > 0) && (
-                <button
-                  type="button"
-                  className="wl-btn wl-btn-ghost wl-btn-sm"
-                  onClick={() => setKmapOpen(true)}
-                  title="把探索主题与思维模型按领域织成一张可点击的知识地图"
-                >
-                  <Network size={14} />
-                  <span>全局知识地图</span>
-                  <span className="wl-mono-num" style={{ fontSize: '0.78rem', opacity: 0.8 }}>
-                    {db.explorations.length + db.mentalModels.length}
-                  </span>
-                </button>
-              )}
-            </div>
-            {!db.explorations.length && (
-              <p style={muted}>开启一个主题或实例后，可以在这里接着上次读到的地方继续。</p>
-            )}
-            <div className="wl-material-grid wl-grid-4a-2col">
-              {sortTasksByPinnedAndRecent(db.explorations).map((topic) => {
-                const summaryText = topic.overview || topic.initialGoal;
-                return (
-                  <article
-                    key={topic.id}
-                    className="wl-material-card wl-card-4a"
-                    onClick={() => onOpen(topic.id)}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        {topic.pinned && <span className="wl-tag accent">置顶</span>}
-                        <span className="wl-tag accent">
-                          {topic.mode === 'concept' ? '概念漫游' : topic.mode === 'example' ? '实例研学' : '系统路线'}
-                        </span>
-                        {topic.domain && <span className="wl-tag ok">{topic.domain}</span>}
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className={`wl-icon-hit ${topic.pinned ? 'is-pinned' : ''}`}
-                          title={topic.pinned ? '取消置顶' : '置顶此探索'}
-                          aria-label={topic.pinned ? '取消置顶' : '置顶此探索'}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePinExploration(topic.id);
-                          }}
-                        >
-                          <Pin size={16} />
-                        </button>
-                        {deleting === topic.id && (
-                          <button
-                            type="button"
-                            className="wl-icon-hit"
-                            style={{ width: 'auto', padding: '0 8px', fontSize: 12, color: 'var(--ink-2)' }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeleting(null);
-                            }}
-                          >
-                            取消
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="wl-icon-hit"
-                          title={deleting === topic.id ? '确认删除探索' : '删除探索'}
-                          aria-label="删除探索"
-                          style={{
-                            color: deleting === topic.id ? 'var(--err)' : undefined,
-                            width: deleting === topic.id ? 'auto' : undefined,
-                            padding: deleting === topic.id ? '0 8px' : undefined,
-                            fontSize: 12,
-                            fontWeight: 600,
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (deleting !== topic.id) {
-                              setDeleting(topic.id);
-                              return;
-                            }
-                            deleteExploration(topic.id);
-                            setDeleting(null);
-                          }}
-                        >
-                          {deleting === topic.id ? '确认删除' : <Trash2 size={16} />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div style={{ fontWeight: 700, fontSize: '1.0rem', lineHeight: 1.4 }}>{topic.title}</div>
-                    {summaryText && (
-                      <div
-                        className="wl-truncate-1"
-                        title={summaryText}
-                        style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.5 }}
-                      >
-                        {summaryText}
-                      </div>
-                    )}
-
-                    <div style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, fontSize: 12.5 }}>
-                      <span style={{ color: 'var(--ink-3)' }}>{formatTopicProgress(topic)}</span>
-                      <span style={{ color: 'var(--accent)', fontWeight: 700 }}>继续探索 →</span>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-      <KnowledgeMapModal
-        open={kmapOpen}
-        onClose={() => setKmapOpen(false)}
-        onOpenExploreTopic={(topicId) => onOpen(topicId)}
-        onOpenModels={onOpenModels}
-      />
+          {renderFootprintsSection()}
+          {knowledgeModal}
         </div>
       </main>
     );
@@ -1131,37 +1149,8 @@ function Lobby({
 
       {startActionsBlock}
     </section>
-    <section><div className="wl-section-head"><h2>我的探索足迹</h2></div>
-      {!db.explorations.length && <p style={muted}>开启一个主题或实例后，可以在这里接着上次读到的地方继续。</p>}
-      <div className="wl-material-grid">{sortTasksByPinnedAndRecent(db.explorations).map(topic => <article key={topic.id} className="wl-material-card">
-        <button style={{ ...stack, textAlign: 'left', flex: 1 }} onClick={() => onOpen(topic.id)}>
-          <span style={row}>
-            {topic.pinned && <span className="wl-tag accent">置顶</span>}
-            <span className="wl-tag accent">{topic.mode === 'concept' ? '概念漫游' : topic.mode === 'example' ? '实例研学' : '系统路线'}</span>
-            {topic.domain && <span className="wl-tag">{topic.domain}</span>}</span>
-          <strong>{topic.title}</strong>{topic.overview && <span style={muted}>{topic.overview}</span>}
-        </button>
-        <div style={{ ...row, justifyContent: 'space-between' }}>
-          <button className={soft} onClick={() => onOpen(topic.id)}>继续探索</button>
-          <div style={row}>
-            <button
-              type="button"
-              className={`wl-icon-hit ${topic.pinned ? 'is-pinned' : ''}`}
-              title={topic.pinned ? '取消置顶' : '置顶'}
-              aria-label={topic.pinned ? '取消置顶' : '置顶'}
-              onClick={() => togglePinExploration(topic.id)}
-            >
-              <Pin size={16} />
-            </button>
-            {deleting === topic.id && <button className={ghost} onClick={() => setDeleting(null)}>取消</button>}
-            <button className={ghost} onClick={() => {
-              if (deleting !== topic.id) return setDeleting(topic.id);
-              deleteExploration(topic.id);
-              setDeleting(null);
-            }}>{deleting === topic.id ? '确认删除' : '删除'}</button></div>
-        </div>
-      </article>)}</div>
-    </section>
+    {renderFootprintsSection()}
+    {knowledgeModal}
   </div></main>;
 }
 
@@ -1241,6 +1230,18 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
   const planning = isStaged && topic.planningPhase === 'co_plan';
   const entry = lesson ?? node;
   const turns = planning ? topic.coPlanTurns : entry?.turns ?? [];
+  const coPlanProgress = computeCoPlanProgress(topic.coPlanTurns, Boolean(busy.main));
+  const coPlanReadyRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!planning || !coPlanProgress.readyToGenerate || busy.main) return;
+    const raf = window.requestAnimationFrame(() => {
+      const scroller = scroll.current;
+      if (scroller) {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [planning, coPlanProgress.readyToGenerate, busy.main, turns.length]);
   const [entered, setEntered] = useState(false);
   const [draft, setDraft] = useState('');
   const [custom, setCustom] = useState('');
@@ -1264,7 +1265,6 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
   const [selection, setSelection] = useState<SelectionMenuState | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const lastTurn = useRef<HTMLElement>(null);
-  const follow = useRef(true);
   const transcript = useRef<HTMLDivElement>(null);
   const entryScrollDoneRef = useRef<string>('');
   const [scrollNav, setScrollNav] = useState({ top: false, bottom: false });
@@ -1272,10 +1272,9 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
   const syncScrollNav = () => {
     const el = scroll.current;
     if (!el) return;
-    setScrollNav({
-      top: el.scrollTop > 180,
-      bottom: el.scrollHeight - el.clientHeight - el.scrollTop > 180,
-    });
+    const top = el.scrollTop > 180;
+    const bottom = el.scrollHeight - el.clientHeight - el.scrollTop > 180;
+    setScrollNav((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
   };
   const highlightName = React.useId().replace(/[^a-z0-9-]/gi, '');
   const markName = 'wl-explore-mark-' + highlightName;
@@ -1306,6 +1305,8 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
   useBackLayer(mobileMoreOpen, () => setMobileMoreOpen(false), 30);
   useBackLayer(drawer && branchFloating, () => setDrawer(false), 25);
   useBackLayer(mobileSidebarOpen, () => setMobileSidebarOpen(false), 22);
+  const mobileSidebarPresence = useAnimatedPresence(mobileSidebarOpen, '--motion-sheet-ms', 320);
+  const mobileMorePresence = useAnimatedPresence(mobileMoreOpen && !planning, '--motion-popover-ms', 200);
   useBackLayer(
     drawer && !branchFloating && typeof window !== 'undefined' && window.innerWidth <= 1080,
     () => setDrawer(false),
@@ -1436,11 +1437,23 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     }
   }
 
-  function stream(messages: ChatMessage[], userText?: string, branchId?: string) {
+  function stream(
+    messages: ChatMessage[],
+    userText?: string,
+    branchId?: string,
+    memoryRecall?: MemoryRecallSummary
+  ) {
     if (!ready) return onOpenSettings();
     void run(branchId ? 'branch' : 'main', branchId || 'main', async signal => {
       const now = Date.now();
-      const answer: TeachingTurn = { id: createId('turn'), role: 'assistant', createdAt: now, blocks: [], streaming: true };
+      const answer: TeachingTurn = {
+        id: createId('turn'),
+        role: 'assistant',
+        createdAt: now,
+        blocks: [],
+        ...(memoryRecall ? { memoryRecall } : {}),
+        streaming: true,
+      };
       const question: TeachingTurn = { id: createId('turn'), role: 'user', createdAt: now, blocks: [], userText };
       editTurns(history => [...history, ...(userText ? [question] : []), answer], branchId, 'learning');
 
@@ -1449,7 +1462,14 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       }
       function write(rawText: string, streaming: boolean) {
         if (signal.aborted) return;
-        const blocks = parseTeachingOutput(rawText, streaming);
+        let blocks = parseTeachingOutput(rawText, streaming);
+        if (planning && !branchId) {
+          blocks = blocks
+            .map((b) =>
+              b.t === 'mastery_ready' ? { t: 'text' as const, md: b.summary } : b
+            )
+            .filter((b) => b.t === 'text' || b.t === 'check');
+        }
         if (!streaming && !blocks.length) return close('这次没有收到讲解，可以再问一次。');
         const mastered = blocks.some(block => block.t === 'mastery_ready');
         editTurns(history => mapById(history, answer.id, turn => ({ ...turn, blocks, rawText, streaming })),
@@ -1514,7 +1534,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
   function teach(message: string, showUser = true) {
     const userMessage = message.trim();
     if (!userMessage || busy.main || busy.roadmap) return;
-    const memoryContext = buildMemoryContextForPrompt(
+    const { context: memoryContext, recall } = buildMemoryContextWithRecall(
       db.learnerMemories,
       topic.domain || topic.title,
       db.settings.memory?.enabled !== false
@@ -1528,7 +1548,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     else if (stage && lesson) messages = buildExploreLessonTeachPrompt({ topic, stage, lesson, profile, userMessage, language, memoryContext, teachingDepth: effectiveDepth });
     else if (node) messages = buildExploreConceptPrompt({ topic, node, profile, userMessage, language, memoryContext, teachingDepth: effectiveDepth });
     else return;
-    stream(messages, showUser ? userMessage : undefined);
+    stream(messages, showUser ? userMessage : undefined, undefined, !planning ? recall : undefined);
   }
 
   function handleExportExploreMd() {
@@ -1565,7 +1585,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     if (!userPrompt) return;
     const cutIdx = prevUserIdx >= 0 ? prevUserIdx : tIdx;
     const trimmedTurns = turns.slice(0, cutIdx);
-    const memoryContext = buildMemoryContextForPrompt(
+    const { context: memoryContext, recall } = buildMemoryContextWithRecall(
       db.learnerMemories,
       topic.domain || topic.title,
       db.settings.memory?.enabled !== false
@@ -1605,7 +1625,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       return;
     }
     editTurns(() => trimmedTurns);
-    stream(messages, prevUserIdx >= 0 ? userPrompt : undefined);
+    stream(messages, prevUserIdx >= 0 ? userPrompt : undefined, undefined, !planning ? recall : undefined);
   }
 
   function handleEditExploreUserTurn(tIdx: number) {
@@ -1968,7 +1988,6 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     if (!draft.trim() || busy.main || busy.roadmap || !ready) return;
     teach(draft);
     setDraft('');
-    follow.current = true;
   }
 
   if (!entered) return null;
@@ -1998,8 +2017,14 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       {planning ? <>
         {lessons.length > 0 && <button className={ghost}
           onClick={() => { editTopic(current => ({ ...current, planningPhase: 'active' })); setRoomView('plan'); }}>回到已有计划</button>}
-        <button className={primary} disabled={!!busy.roadmap || !!busy.main || !ready}
-          onClick={generateRoadmap}>{busy.roadmap ? '正在生成计划图谱…' : '按当前方向生成可视化学习计划'}</button>
+        <button className={coPlanProgress.readyToGenerate ? primary : soft} disabled={!!busy.roadmap || !!busy.main || !ready}
+          onClick={generateRoadmap}>
+          {busy.roadmap
+            ? '正在生成计划图谱…'
+            : coPlanProgress.readyToGenerate
+              ? '按这份画像生成可视化学习计划'
+              : '跳过摸底 · 直接生成'}
+        </button>
       </> : <>
         {isStaged && lessons.length > 0 && (
           <div className="wl-seg-group" role="tablist" aria-label="计划与教学视图切换" style={{ padding: 3 }}>
@@ -2011,6 +2036,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
               style={{ padding: '4px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}
               onClick={() => setRoomView('plan')}
             >
+              {roomView === 'plan' && <SpringPillBg layoutId="wl-seg-explore-room-view" />}
               <Network size={13} />
               <span>学习计划</span>
             </button>
@@ -2022,6 +2048,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
               style={{ padding: '4px 12px', fontSize: '0.82rem', display: 'inline-flex', alignItems: 'center', gap: 5 }}
               onClick={() => setRoomView('teach')}
             >
+              {roomView === 'teach' && <SpringPillBg layoutId="wl-seg-explore-room-view" />}
               <BookOpen size={13} />
               <span>教学</span>
             </button>
@@ -2130,11 +2157,11 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       {planning ? (
         <button
           type="button"
-          className="wl-btn wl-btn-primary wl-btn-sm"
+          className={`wl-btn ${coPlanProgress.readyToGenerate ? 'wl-btn-primary' : 'wl-btn-soft'} wl-btn-sm`}
           disabled={!!busy.roadmap || !!busy.main || !ready}
           onClick={generateRoadmap}
         >
-          {busy.roadmap ? '生成中…' : '生成计划'}
+          {busy.roadmap ? '生成中…' : coPlanProgress.readyToGenerate ? '生成计划' : '跳过摸底'}
         </button>
       ) : (
         <>
@@ -2172,10 +2199,20 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       )}
     </div>
 
-    {mobileMoreOpen && !planning && (
+    {mobileMorePresence.mounted && !planning && (
       <>
-        <div className="wl-mobile-more-backdrop" aria-hidden="true" onClick={() => setMobileMoreOpen(false)} />
-        <div className="wl-mobile-more-menu" role="menu" aria-label="更多探索操作">
+        <div
+          className="wl-mobile-more-backdrop"
+          data-motion-state={mobileMorePresence.state}
+          aria-hidden="true"
+          onClick={() => setMobileMoreOpen(false)}
+        />
+        <div
+          className="wl-mobile-more-menu"
+          data-motion-state={mobileMorePresence.state}
+          role="menu"
+          aria-label="更多探索操作"
+        >
           {topic.mode === 'concept' ? (
             <button
               type="button"
@@ -2311,7 +2348,12 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     )}
   </header>;
 
-  const sidebar = <aside className={`wl-explore-sidebar ${mobileSidebarOpen ? 'is-mobile-open' : ''}`} aria-label={node ? '概念足迹' : '学习路线'}>
+  const renderSidebar = (isMobileDrawer: boolean, motionState?: AnimatedPresenceState) => (
+    <aside
+      className={`wl-explore-sidebar ${isMobileDrawer ? 'is-mobile-open' : ''}`}
+      data-motion-state={isMobileDrawer ? motionState : undefined}
+      aria-label={node ? '概念足迹' : '学习路线'}
+    >
     <div className="wl-pane-header">
       <strong>{topic.mode === 'concept' ? '探索足迹' : topic.mode === 'example' ? '实例学习路线' : '学习路线'}</strong>
       <button
@@ -2428,7 +2470,8 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
         </div>}
       </>}
     </div>
-  </aside>;
+  </aside>
+  );
 
   const extensions = node && <section className="wl-ext-section" aria-label="延申探索" style={stack}>
     <h3 style={{ fontSize: '1.05rem', marginBottom: 0 }}>由此延申探索 · 全凭兴趣选择</h3>
@@ -2447,24 +2490,47 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
 
   const teaching = <section className="wl-teach-pane" style={{ flex: 1 }} aria-label={planning ? '路线共创对话' : '探索讲解'}>
     <div className="wl-teach-scroll-host">
-      <div className="wl-teach-scroll" ref={scroll} onScroll={e => {
-      const el = e.currentTarget;
-      follow.current = !lastTurn.current || lastTurn.current.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom < 80;
+      <div className="wl-teach-scroll" ref={scroll} onScroll={() => {
       syncScrollNav();
       if (selection) setSelection(null);
     }}>
       <div className="wl-teach-inner" ref={transcript}>
         <div><h2 style={{ margin: '0 0 8px', fontSize: '1.25rem' }}>{planning ? 'AI 引导摸底 · 一起定制学习计划' : entry?.title || (topic.mode === 'concept' ? topic.title : '拟定学习计划')}</h2>
-          <p style={muted}>{planning ? '直接点选下方选项确认目标与熟悉度，2 轮即可生成计划图谱。' : lesson?.brief || (node?.prompt !== node?.title && node?.prompt)}</p></div>
+          <p style={muted}>{planning ? '通过 3 轮轻松点选与微试探定位你的真实起点与卡点，不提前讲课、专为你定制路线。' : lesson?.brief || (node?.prompt !== node?.title && node?.prompt)}</p></div>
+        {planning && (
+          <nav className="wl-coplan-stepper" aria-label="路线定制步骤">
+            {[
+              { id: 1 as const, label: '概貌定锚' },
+              { id: 2 as const, label: '边界试探' },
+              { id: 3 as const, label: '阻力校准' },
+              { id: 4 as const, label: '专属画像' },
+            ].map((item, idx) => {
+              const isDone = coPlanProgress.step > item.id || (item.id === 4 && Boolean(busy.roadmap));
+              const isActive = coPlanProgress.step === item.id;
+              return (
+                <React.Fragment key={item.id}>
+                  <span
+                    className={`wl-coplan-step ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}`}
+                    aria-current={isActive ? 'step' : undefined}
+                  >
+                    {isDone ? <CheckCircle2 size={13} /> : <span className="wl-mono-num wl-coplan-step-num">0{item.id}</span>}
+                    <span>{item.label}</span>
+                  </span>
+                  {idx < 3 && <ChevronRight size={13} className="wl-coplan-step-arrow" aria-hidden="true" />}
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
         {!ready && <KeyHint onOpenSettings={onOpenSettings} />}
         {!planning && foreignLang && <VoiceOnboardingCard lang={foreignLang} onOpenSettings={onOpenSettings} />}
         {!planning && !handoffDismissed && entry?.handoffNote && turns.length >= 2 && !busy.main && (
           <div className="wl-handoff-strip" role="note">
             <div className="wl-handoff-text">
               <strong>上次学到：</strong>
-              <span><MathInline text={entry.handoffNote.summary} foreignLang={foreignLang} /></span>
+              <span><MathInline text={safeTruncateWithMath(entry.handoffNote.summary, 64)} foreignLang={foreignLang} /></span>
               <span className="wl-handoff-sep">·</span>
-              <span className="wl-handoff-next">下一步：<MathInline text={entry.handoffNote.nextFocus} foreignLang={foreignLang} /></span>
+              <span className="wl-handoff-next">下一步：<MathInline text={safeTruncateWithMath(entry.handoffNote.nextFocus, 48)} foreignLang={foreignLang} /></span>
             </div>
             <button
               type="button"
@@ -2510,6 +2576,21 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
           const checkBlocks = turn.blocks.filter((b): b is CheckBlock => b.t === 'check');
           return (
             <article key={turn.id} className="wl-turn-ai" data-turn-id={turn.id} ref={turn.id === lastAiTurnId ? lastTurn : undefined}>
+              {turn.memoryRecall && (
+                <MemoryRecallPill
+                  recall={turn.memoryRecall}
+                  reExplainDisabled={Boolean(busy.main || busy.roadmap || !ready)}
+                  onReExplainConcept={
+                    !planning
+                      ? (concept) =>
+                          teach(
+                            `关于「${concept}」这块基础我其实还没完全掌握，请不要跳过，帮我补充细讲清楚。`,
+                            true
+                          )
+                      : undefined
+                  }
+                />
+              )}
               {turn.blocks.length === 0 && turn.streaming && <span className="wl-pulse" role="status">正在落笔…</span>}
               {nonCheckBlocks.map((block, i) => (
                 <RichBlock
@@ -2556,6 +2637,26 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
           );
         });
         })()}
+        {planning && coPlanProgress.readyToGenerate && !busy.main && (
+          <section ref={coPlanReadyRef} className="wl-coplan-ready-card wl-card" aria-live="polite">
+            <div className="wl-coplan-ready-copy">
+              <strong style={{ fontSize: '0.98rem' }}>专属学习画像已就绪 · 立即按此方向生成可视化学习计划</strong>
+              <span style={{ fontSize: '0.84rem', color: 'var(--ink-2)', lineHeight: 1.5 }}>
+                我们将避开你已稳固的基础，直击刚刚探出的核心盲点与真实场景为你搭建阶段依赖图谱。
+              </span>
+            </div>
+            <button
+              type="button"
+              className="wl-btn wl-btn-primary wl-coplan-ready-cta"
+              disabled={!!busy.roadmap || !ready}
+              onClick={generateRoadmap}
+            >
+              <Network size={15} />
+              <span>{busy.roadmap ? '正在生成计划图谱…' : '按这份画像生成可视化学习计划'}</span>
+              <ArrowRight size={14} />
+            </button>
+          </section>
+        )}
         {lesson?.status === 'completed' && !turns.some(t => t.blocks.some(b => b.t === 'mastery_ready')) && (
           <section className="wl-mastery-card wl-chapter-done-card" aria-live="polite">
             <div>
@@ -2632,7 +2733,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
           onChange={setDraft}
           onSubmit={submit}
           ariaLabel="写下你的想法或追问"
-          placeholder={planning ? '我想从……学起' : '写下你的想法，或问一句还没弄懂的地方…'}
+          placeholder={planning ? '也可以直接说说你的真实卡点或经历…' : '写下你的想法，或问一句还没弄懂的地方…'}
           canSend={ready && !busy.roadmap && Boolean(draft.trim())}
           streaming={Boolean(busy.main)}
           onStop={() => stop('main')}
@@ -2673,42 +2774,54 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       </div>
     ) : <div
       key="explore-view-teach"
-      className={`wl-explore-workspace wl-room-view-switch${drawer && entry && !branchFloating ? '' : ' no-branch'}`}
+      className={`wl-explore-workspace wl-room-teach-enter${drawer && entry && !branchFloating ? '' : ' no-branch'}`}
       style={{ '--branch-w': `${branchWidth}px` } as React.CSSProperties}
     >
-      {mobileSidebarOpen && typeof document !== 'undefined'
+      {mobileSidebarPresence.mounted && typeof document !== 'undefined'
         ? createPortal(
             <>
               <div
                 className="wl-mobile-drawer-backdrop"
+                data-motion-state={mobileSidebarPresence.state}
                 aria-hidden="true"
                 onClick={() => setMobileSidebarOpen(false)}
               />
-              {sidebar}
+              {renderSidebar(true, mobileSidebarPresence.state)}
             </>,
             document.body
           )
-        : sidebar}
+        : renderSidebar(false)}
       {teaching}
-      {drawer && entry && <SideBranchDrawer branches={entry.branches} activeBranchId={activeBranch}
+      <SideBranchDrawer
+        open={Boolean(drawer && entry)}
+        branches={entry?.branches || []}
+        activeBranchId={activeBranch}
         contextLang={foreignLang}
         floating={branchFloating}
         onToggleFloating={() => setBranchFloating(v => !v)}
         dockWidth={branchWidth}
         defaultDockWidth={356}
         onResizeDockWidth={handleResizeBranchWidth}
-        onSelectBranch={setActiveBranch} onCloseDrawer={() => setDrawer(false)}
+        onSelectBranch={setActiveBranch}
+        onCloseDrawer={() => setDrawer(false)}
         onDeleteBranch={id => {
+          if (!entry) return;
           if (busy.branch === id) stop('branch');
           editEntry(current => ({ branches: current.branches.filter(b => b.id !== id) }));
           if (activeBranch === id) setActiveBranch(null);
         }}
-        onToggleResolved={id => editEntry(current => ({ branches: mapById(current.branches, id, b => ({ ...b, resolved: !b.resolved })) }))}
+        onToggleResolved={id => {
+          if (!entry) return;
+          editEntry(current => ({ branches: mapById(current.branches, id, b => ({ ...b, resolved: !b.resolved })) }));
+        }}
         onSendInBranch={(id, message) => {
+          if (!entry) return;
           const branch = entry.branches.find(b => b.id === id);
           if (branch) askBranch(branch, message);
         }}
-        onStopStreaming={() => stop('branch')} streamingBranchId={busy.branch} />}
+        onStopStreaming={() => stop('branch')}
+        streamingBranchId={busy.branch}
+      />
       <SelectionToolbar
         selection={selection}
         onAskSide={openBranch}
@@ -2752,9 +2865,15 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
           contextText: exploreVerifyContext,
           feynmanAttempts: entry.feynmanAttempts || [],
           transferQuizzes: entry.transferQuizzes || [],
-          onSaveFeynman: (attempt) => {
+          onSaveFeynman: (attempt, isUpdate) => {
             editEntry(
-              (curr) => ({ feynmanAttempts: [...(curr.feynmanAttempts || []), attempt] }),
+              (curr) => ({
+                feynmanAttempts: isUpdate
+                  ? (curr.feynmanAttempts || []).some((a) => a.id === attempt.id)
+                    ? (curr.feynmanAttempts || []).map((a) => (a.id === attempt.id ? attempt : a))
+                    : [...(curr.feynmanAttempts || []), attempt]
+                  : [...(curr.feynmanAttempts || []), attempt],
+              }),
               attempt.verdict === 'mastered' ? 'completed' : undefined
             );
           },

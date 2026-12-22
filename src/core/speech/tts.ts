@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isDesktopElectron, isMobileNative } from '../platform';
+import { appFetch, isDesktopElectron, isMobileNative } from '../platform';
 import { nativeAndroidTts } from './nativeAndroidTts';
 import {
   CloudTtsProtocol,
@@ -25,6 +25,27 @@ export const DEFAULT_AZURE_VOICES: Record<ConcreteSpeechLang, string> = {
   'ko-KR': 'ko-KR-SunHiNeural',
   'ru-RU': 'ru-RU-SvetlanaNeural',
 };
+
+const AZURE_REGION_RE = /^[a-z0-9-]+$/i;
+
+export function isValidAzureRegion(region: string): boolean {
+  const clean = String(region || '').trim();
+  return clean.length >= 2 && clean.length <= 32 && AZURE_REGION_RE.test(clean);
+}
+
+export function isValidHttpEndpointUrl(rawUrl: string): boolean {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname) return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
   provider: 'local-neural',
@@ -571,9 +592,10 @@ export function segmentTextByLanguage(
   for (const seg of rawSegments) {
     const prev = merged[merged.length - 1];
     if (prev && prev.lang === seg.lang && prev.text.length + seg.text.length < 220) {
-      prev.text = `${prev.text} ${seg.text}`.trim();
+      const prevTextBeforeMerge = prev.text;
+      prev.text = `${prevTextBeforeMerge} ${seg.text}`.trim();
       if (prev.kanaReading || seg.kanaReading) {
-        prev.kanaReading = `${prev.kanaReading || prev.text} ${seg.kanaReading || seg.text}`.trim();
+        prev.kanaReading = `${prev.kanaReading || prevTextBeforeMerge} ${seg.kanaReading || seg.text}`.trim();
       }
     } else {
       merged.push({ ...seg });
@@ -857,6 +879,19 @@ export function getLangDisplayName(lang: ConcreteSpeechLang): string {
   return LANG_LABEL_MAP[lang] || lang;
 }
 
+function hashTtsCacheKey(key: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 0xff) << 3);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 class SpeechController {
   private state: SpeechRuntimeState = {
     speakingId: null,
@@ -870,7 +905,11 @@ class SpeechController {
   private activeAudio: HTMLAudioElement | null = null;
   private activeAudioUrl: string | null = null;
   private activeAbort: AbortController | null = null;
-  private memCache = new Map<string, { base64: string; mime: string }>();
+  private memCache = new Map<string, { base64: string; mime: string; bytes: number }>();
+  private memCacheBytes = 0;
+  private readonly maxMemCacheEntries = 60;
+  private readonly maxMemCacheBytes = 12 * 1024 * 1024;
+  private readonly maxWebCacheEntries = 120;
 
   getState(): SpeechRuntimeState {
     return this.state;
@@ -925,12 +964,7 @@ class SpeechController {
     return scored[0];
   }
 
-  stop() {
-    this.runNonce++;
-    if (this.activeAbort) {
-      this.activeAbort.abort();
-      this.activeAbort = null;
-    }
+  private stopActiveAudioElement() {
     if (this.activeAudio) {
       try {
         this.activeAudio.pause();
@@ -948,6 +982,15 @@ class SpeechController {
       }
       this.activeAudioUrl = null;
     }
+  }
+
+  stop() {
+    this.runNonce++;
+    if (this.activeAbort) {
+      this.activeAbort.abort();
+      this.activeAbort = null;
+    }
+    this.stopActiveAudioElement();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -968,6 +1011,9 @@ class SpeechController {
     playbackRate = 1,
     volume = 0.9
   ): Promise<void> {
+    if (nonce !== this.runNonce) return;
+    this.stopActiveAudioElement();
+
     const url = base64ToBlobUrl(base64, mime);
     const audio = new Audio(url);
     audio.playbackRate = playbackRate;
@@ -976,6 +1022,10 @@ class SpeechController {
     this.activeAudioUrl = url;
     try {
       await new Promise<void>((resolve, reject) => {
+        if (nonce !== this.runNonce) {
+          resolve();
+          return;
+        }
         audio.onended = () => resolve();
         audio.onerror = () => reject(new Error('音频播放失败'));
         audio.play().catch(reject);
@@ -990,24 +1040,51 @@ class SpeechController {
     if (nonce !== this.runNonce) return;
   }
 
+  private setMemCacheEntry(key: string, base64: string, mime: string) {
+    const bytes = Math.ceil((base64.length * 3) / 4);
+    const prev = this.memCache.get(key);
+    if (prev) {
+      this.memCacheBytes = Math.max(0, this.memCacheBytes - prev.bytes);
+      this.memCache.delete(key);
+    }
+    if (bytes > this.maxMemCacheBytes) return;
+    while (
+      this.memCache.size > 0 &&
+      (this.memCache.size >= this.maxMemCacheEntries || this.memCacheBytes + bytes > this.maxMemCacheBytes)
+    ) {
+      const oldestKey = this.memCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = this.memCache.get(oldestKey);
+      if (oldest) this.memCacheBytes = Math.max(0, this.memCacheBytes - oldest.bytes);
+      this.memCache.delete(oldestKey);
+    }
+    this.memCache.set(key, { base64, mime, bytes });
+    this.memCacheBytes += bytes;
+  }
+
   private async readCachedClip(key: string, enableDiskCache: boolean): Promise<{ base64: string; mime: string } | null> {
     const mem = this.memCache.get(key);
-    if (mem) return mem;
+    if (mem) {
+      this.memCache.delete(key);
+      this.memCache.set(key, mem);
+      return { base64: mem.base64, mime: mem.mime };
+    }
     if (enableDiskCache && typeof window !== 'undefined') {
       if (window.warmlamp?.ttsCacheRead) {
         const disk = await window.warmlamp.ttsCacheRead(key).catch(() => null);
         if (disk) {
-          this.memCache.set(key, disk);
+          this.setMemCacheEntry(key, disk.base64, disk.mime);
           return disk;
         }
       } else if ('caches' in window) {
         try {
           const cache = await window.caches.open('shuqian-tts-cache-v1');
-          const resp = await cache.match(`https://tts-cache.local/${encodeURIComponent(key)}`);
+          const cacheUrl = `https://tts-cache.local/clip-${hashTtsCacheKey(key)}.json`;
+          const resp = await cache.match(cacheUrl);
           if (resp) {
             const disk = (await resp.json()) as { base64: string; mime: string };
             if (disk?.base64) {
-              this.memCache.set(key, disk);
+              this.setMemCacheEntry(key, disk.base64, disk.mime);
               return disk;
             }
           }
@@ -1020,23 +1097,28 @@ class SpeechController {
   }
 
   private async saveCachedClip(key: string, base64: string, mime: string, enableDiskCache: boolean): Promise<void> {
-    if (this.memCache.size > 60) {
-      const oldest = this.memCache.keys().next().value;
-      if (oldest) this.memCache.delete(oldest);
-    }
-    this.memCache.set(key, { base64, mime });
+    this.setMemCacheEntry(key, base64, mime);
     if (enableDiskCache && typeof window !== 'undefined') {
       if (window.warmlamp?.ttsCacheWrite) {
         await window.warmlamp.ttsCacheWrite(key, base64, mime).catch(() => {});
       } else if ('caches' in window) {
         try {
           const cache = await window.caches.open('shuqian-tts-cache-v1');
+          const cacheUrl = `https://tts-cache.local/clip-${hashTtsCacheKey(key)}.json`;
+          await cache.delete(cacheUrl).catch(() => {});
           await cache.put(
-            `https://tts-cache.local/${encodeURIComponent(key)}`,
+            cacheUrl,
             new Response(JSON.stringify({ base64, mime }), {
               headers: { 'Content-Type': 'application/json' },
             })
           );
+          const keys = await cache.keys();
+          if (keys.length > this.maxWebCacheEntries) {
+            const excess = keys.length - this.maxWebCacheEntries;
+            for (let i = 0; i < excess; i++) {
+              await cache.delete(keys[i]).catch(() => {});
+            }
+          }
         } catch {
           // ignore
         }
@@ -1272,6 +1354,7 @@ class SpeechController {
 
         const synthesizeStep = async (step: Extract<PlannedLocalStep, { kind: 'local' }>) => {
           const cached = await this.readCachedClip(step.cacheKey, false);
+          if (nonce !== this.runNonce) throw new DOMException('已暂停朗读', 'AbortError');
           if (cached) return cached;
           const res = await window.warmlamp!.localTtsSynthesize!({
             packId: step.packId,
@@ -1280,6 +1363,7 @@ class SpeechController {
             speed: rate,
             sid: step.sid,
           });
+          if (nonce !== this.runNonce) throw new DOMException('已暂停朗读', 'AbortError');
           if (!res.ok || !res.wavBase64) {
             throw new Error(res.error || '本地神经语音合成失败');
           }
@@ -1367,13 +1451,17 @@ class SpeechController {
             return;
           }
           const region = (cfg.azureRegion || 'eastus').trim();
+          if (!isValidAzureRegion(region)) {
+            throw new Error('Azure 服务区域格式无效，请在语音设置中重新选择区域。');
+          }
           const ssml = buildAzureSsml(segments, rate, cfg.azureVoices);
           const cacheKey = `azure|${region}|${ssml}`;
 
           let clip = await this.readCachedClip(cacheKey, useCache);
+          if (nonce !== this.runNonce) return;
           if (!clip) {
             this.emit({ loadingId: id, speakingId: null });
-            const resp = await fetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+            const resp = await appFetch(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
               method: 'POST',
               signal: abort.signal,
               headers: {
@@ -1392,6 +1480,7 @@ class SpeechController {
             if (nonce !== this.runNonce) return;
             clip = { base64: b64, mime: 'audio/mpeg' };
             await this.saveCachedClip(cacheKey, clip.base64, clip.mime, useCache);
+            if (nonce !== this.runNonce) return;
           }
 
           this.emit({ loadingId: null, speakingId: id });
@@ -1414,6 +1503,7 @@ class SpeechController {
           const cacheKey = `gemini|${voiceName}|${plainPrompt}`;
 
           let clip = await this.readCachedClip(cacheKey, useCache);
+          if (nonce !== this.runNonce) return;
           if (!clip) {
             this.emit({ loadingId: id, speakingId: null });
             const apiKey = cfg.geminiTtsKey.trim();
@@ -1422,7 +1512,7 @@ class SpeechController {
 
             // 1. Primary path: modern Gemini 3.8 Flash TTS via Interactions API
             try {
-              const interResp = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+              const interResp = await appFetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
                 method: 'POST',
                 signal: abort.signal,
                 headers: {
@@ -1464,11 +1554,14 @@ class SpeechController {
 
             // 2. Fallback path: Gemini 2.5 Flash Preview TTS with strict read-aloud directive so short words never produce text 400
             if (!inline) {
-              const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`;
-              const resp = await fetch(endpoint, {
+              const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent';
+              const resp = await appFetch(endpoint, {
                 method: 'POST',
                 signal: abort.signal,
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': apiKey,
+                },
                 body: JSON.stringify({
                   contents: [{ parts: [{ text: buildGeminiTtsFallbackPrompt(safeText) }] }],
                   generationConfig: {
@@ -1510,6 +1603,7 @@ class SpeechController {
             }
             if (nonce !== this.runNonce) return;
             await this.saveCachedClip(cacheKey, clip.base64, clip.mime, useCache);
+            if (nonce !== this.runNonce) return;
           }
 
           this.emit({ loadingId: null, speakingId: id });
@@ -1520,6 +1614,9 @@ class SpeechController {
 
         // B3: OpenAI-compatible /audio/speech (SiliconFlow CosyVoice2 / OpenAI / Local Kokoro-FastAPI)
         const baseUrl = (cfg.ttsBaseUrl || '').trim();
+        if (!isValidHttpEndpointUrl(baseUrl)) {
+          throw new Error('云端 TTS 接口地址无效，必须为合法的 http(s):// 地址。');
+        }
         const isLocal = /localhost|127\.0\.0\.1/.test(baseUrl);
         if (!baseUrl || (!cfg.ttsApiKey?.trim() && !isLocal)) {
           this.emit({
@@ -1535,12 +1632,13 @@ class SpeechController {
         const cacheKey = `openai|${baseUrl}|${model}|${voice}|${rate}|${input}`;
 
         let clip = await this.readCachedClip(cacheKey, useCache);
+        if (nonce !== this.runNonce) return;
         if (!clip) {
           this.emit({ loadingId: id, speakingId: null });
           const endpoint = `${baseUrl.replace(/\/+$/, '')}/audio/speech`;
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (cfg.ttsApiKey?.trim()) headers.Authorization = `Bearer ${cfg.ttsApiKey.trim()}`;
-          const resp = await fetch(endpoint, {
+          const resp = await appFetch(endpoint, {
             method: 'POST',
             headers,
             signal: abort.signal,
@@ -1554,6 +1652,7 @@ class SpeechController {
           if (nonce !== this.runNonce) return;
           clip = { base64: b64, mime: 'audio/mpeg' };
           await this.saveCachedClip(cacheKey, clip.base64, clip.mime, useCache);
+          if (nonce !== this.runNonce) return;
         }
 
         this.emit({ loadingId: null, speakingId: id });
@@ -1862,19 +1961,21 @@ export function splitTextForForeignInline(text: string, lang: ForeignTargetLang)
     return chunks;
   }
 
-  // English / Korean / Russian inline phrase detection
+  // English / Korean / Russian inline phrase detection (use [ \t] so newlines & surrounding spaces are preserved)
   const pattern =
     lang === 'ko-KR'
-      ? /[\uAC00-\uD7AF][\uAC00-\uD7AF\s,.!?'"-]*[\uAC00-\uD7AF!?]?/g
+      ? /[\uAC00-\uD7AF][ \t,.!?'"\uAC00-\uD7AF-]*(?<=[\uAC00-\uD7AF!?])/g
       : lang === 'ru-RU'
-        ? /[\u0400-\u04FF][\u0400-\u04FF\s,.!?'"-]*[\u0400-\u04FF!?]?/g
+        ? /[\u0400-\u04FF][ \t,.!?'"\u0400-\u04FF-]*(?<=[\u0400-\u04FF!?])/g
         : /\b[A-Za-z][A-Za-z'’\-]*(?:[ ,.;:!?'"-]+[A-Za-z][A-Za-z0-9'’\-]*)*[!?]?/g;
 
   const chunks: ForeignInlineChunk[] = [];
   let cursor = 0;
   for (const m of text.matchAll(pattern)) {
     const idx = m.index ?? 0;
-    const phrase = m[0].trim();
+    const rawMatched = m[0].trimEnd();
+    const phrase = rawMatched.trim();
+    if (!phrase) continue;
     // Skip tiny single-letter labels like "A." / "B." or abbreviations <= 1 char in English
     if (lang === 'en-US' && phrase.replace(/[^A-Za-z]/g, '').length < 2) continue;
     if (idx > cursor) chunks.push({ kind: 'plain', text: text.slice(cursor, idx) });
@@ -1884,7 +1985,7 @@ export function splitTextForForeignInline(text: string, lang: ForeignTargetLang)
       speakText: phrase,
       lang,
     });
-    cursor = idx + m[0].length;
+    cursor = idx + rawMatched.length;
   }
   if (cursor < text.length) chunks.push({ kind: 'plain', text: text.slice(cursor) });
   return chunks;

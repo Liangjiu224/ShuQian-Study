@@ -1,3 +1,5 @@
+import { appFetch } from './platform';
+
 /**
  * Gentle GitHub Releases update checker for ShuQian.
  * - Strictly non-intrusive: checks silently with a 12-hour cache, never shows startup popups.
@@ -21,7 +23,7 @@ export function getAppVersion(): string {
   } catch {
     // Running outside Vite define (e.g. Node tests)
   }
-  return '3.2.0';
+  return '3.3.2';
 }
 
 export interface ReleaseUpdateInfo {
@@ -143,7 +145,7 @@ export async function checkGithubReleaseUpdate(options?: {
     }
   }
 
-  const fetchFn = options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  const fetchFn = options?.fetchImpl ?? (typeof appFetch === 'function' ? appFetch : undefined);
   if (!fetchFn) {
     return { ok: false, error: '当前运行环境不支持联网检查更新。' };
   }

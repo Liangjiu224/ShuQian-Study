@@ -126,6 +126,7 @@ describe('runMaterialIngestionPipeline batched large-exam path', () => {
 
     let callCount = 0;
     let sawResponseFormatFallback = false;
+    let sawWholePaperAssessmentCall = false;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init?: RequestInit) => {
@@ -138,31 +139,7 @@ describe('runMaterialIngestionPipeline batched large-exam path', () => {
         }
         const userText = String(payload.messages?.[1]?.content || '');
         if (userText.includes('总题量：30')) {
-          return new Response(
-            JSON.stringify({
-              choices: [
-                {
-                  message: {
-                    content: JSON.stringify({
-                      title: 'Java基础综合测试卷',
-                      subject: 'Java编程',
-                      assessment: {
-                        summary: '覆盖 Java 核心基础语法。',
-                        knowledgeMap: [
-                          { name: '异常处理', importance: '核心', questionCount: 15, brief: '掌握 try/catch/throw' },
-                        ],
-                        questionTypes: [{ type: '单项选择题', count: 30, tip: '排除干扰项' }],
-                        difficultyOverview: '基础为主',
-                        recommendedOrder: ['第 1 题', '第 2 题'],
-                        studyAdvice: '逐模块突破',
-                      },
-                    }),
-                  },
-                },
-              ],
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          );
+          sawWholePaperAssessmentCall = true;
         }
 
         // Batch tagging response
@@ -204,6 +181,7 @@ describe('runMaterialIngestionPipeline batched large-exam path', () => {
     );
 
     expect(sawResponseFormatFallback).toBe(true);
+    expect(sawWholePaperAssessmentCall).toBe(false);
     expect(state.status).toBe('ready');
     expect(state.subject).toBe('Java编程');
     expect(state.questions).toHaveLength(30);

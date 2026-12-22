@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { SpringPillBg } from './SpringPillBg';
 import {
   CheckCircle2,
   Cloud,
@@ -52,6 +53,8 @@ export const VoiceStudioSection: React.FC = () => {
   const [packFeedback, setPackFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [cacheStats, setCacheStats] = useState<{ count: number; sizeMB: number } | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [busyPacks, setBusyPacks] = useState<Record<string, boolean>>({});
+  const [showMobileLocalGuide, setShowMobileLocalGuide] = useState(false);
 
   const desktop = isDesktopElectron();
   const mobile = isMobileNative();
@@ -153,49 +156,72 @@ export const VoiceStudioSection: React.FC = () => {
   };
 
   const handleDownloadPack = async (packId: string) => {
-    if (!window.warmlamp?.localTtsDownloadPack) return;
+    if (!window.warmlamp?.localTtsDownloadPack || busyPacks[packId]) return;
+    setBusyPacks((prev) => ({ ...prev, [packId]: true }));
     setPackFeedback(null);
-    const res = await window.warmlamp.localTtsDownloadPack(packId);
-    await refreshLocalTts();
-    if (res.ok) {
-      setPackFeedback({ ok: true, text: '语音包下载并解压完成，现在可以离线自然朗读了！' });
-    } else if (res.error) {
-      setPackFeedback({ ok: false, text: res.error });
+    try {
+      const res = await window.warmlamp.localTtsDownloadPack(packId);
+      await refreshLocalTts();
+      if (res.ok) {
+        setPackFeedback({ ok: true, text: '语音包下载并解压完成，现在可以离线自然朗读了！' });
+      } else if (res.error) {
+        setPackFeedback({ ok: false, text: res.error });
+      }
+    } catch (err) {
+      setPackFeedback({ ok: false, text: err instanceof Error ? err.message : '下载语音包时遇到错误。' });
+    } finally {
+      setBusyPacks((prev) => ({ ...prev, [packId]: false }));
     }
   };
 
   const handleImportPack = async (packId: string) => {
-    if (!window.warmlamp?.localTtsImportPack) return;
+    if (!window.warmlamp?.localTtsImportPack || busyPacks[packId]) return;
+    setBusyPacks((prev) => ({ ...prev, [packId]: true }));
     setPackFeedback(null);
-    const res = await window.warmlamp.localTtsImportPack(packId);
-    await refreshLocalTts();
-    if (res.ok) {
-      setPackFeedback({ ok: true, text: '已成功导入本地语音包并校验就绪！' });
-    } else if (!res.canceled && res.error) {
-      setPackFeedback({ ok: false, text: res.error });
+    try {
+      const res = await window.warmlamp.localTtsImportPack(packId);
+      await refreshLocalTts();
+      if (res.ok) {
+        setPackFeedback({ ok: true, text: '已成功导入本地语音包并校验就绪！' });
+      } else if (!res.canceled && res.error) {
+        setPackFeedback({ ok: false, text: res.error });
+      }
+    } catch (err) {
+      setPackFeedback({ ok: false, text: err instanceof Error ? err.message : '导入本地语音包失败。' });
+    } finally {
+      setBusyPacks((prev) => ({ ...prev, [packId]: false }));
     }
   };
 
   const handleDeletePack = async (packId: string, name: string) => {
-    if (!window.warmlamp?.localTtsDeletePack) return;
+    if (!window.warmlamp?.localTtsDeletePack || busyPacks[packId]) return;
     const confirmed = window.confirm(`确定删除本地语音包「${name}」以释放磁盘空间吗？之后可随时重新下载。`);
     if (!confirmed) return;
+    setBusyPacks((prev) => ({ ...prev, [packId]: true }));
     setPackFeedback(null);
-    const res = await window.warmlamp.localTtsDeletePack(packId);
-    await refreshLocalTts();
-    if (res.ok) {
-      setPackFeedback({ ok: true, text: `已删除「${name}」，磁盘空间已释放。` });
-    } else if (res.error) {
-      setPackFeedback({ ok: false, text: res.error });
+    try {
+      const res = await window.warmlamp.localTtsDeletePack(packId);
+      await refreshLocalTts();
+      if (res.ok) {
+        setPackFeedback({ ok: true, text: `已删除「${name}」，磁盘空间已释放。` });
+      } else if (res.error) {
+        setPackFeedback({ ok: false, text: res.error });
+      }
+    } catch (err) {
+      setPackFeedback({ ok: false, text: err instanceof Error ? err.message : '删除语音包失败。' });
+    } finally {
+      setBusyPacks((prev) => ({ ...prev, [packId]: false }));
     }
   };
 
   const handleClearCache = async () => {
-    if (!window.warmlamp?.ttsCacheClear) return;
+    if (!window.warmlamp?.ttsCacheClear || clearingCache) return;
     setClearingCache(true);
     try {
       await window.warmlamp.ttsCacheClear();
       await refreshCacheStats();
+    } catch (err) {
+      setPackFeedback({ ok: false, text: err instanceof Error ? err.message : '清空语音缓存失败。' });
     } finally {
       setClearingCache(false);
     }
@@ -248,8 +274,14 @@ export const VoiceStudioSection: React.FC = () => {
         {/* Track A Card */}
         <button
           type="button"
-          className={`wl-tts-compare-card ${effSpeech.provider === 'local-neural' ? 'selected' : ''}`}
-          onClick={() => updateSpeech({ provider: 'local-neural' })}
+          className={`wl-tts-compare-card ${effSpeech.provider === 'local-neural' || (!desktop && showMobileLocalGuide) ? 'selected' : ''}`}
+          onClick={() => {
+            if (!desktop) {
+              setShowMobileLocalGuide(true);
+            } else {
+              updateSpeech({ provider: 'local-neural' });
+            }
+          }}
         >
           <div className="wl-tts-compare-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
@@ -263,7 +295,11 @@ export const VoiceStudioSection: React.FC = () => {
           </div>
           <div className="wl-tts-compare-foot">
             <span>
-              {effSpeech.provider === 'local-neural' ? '✓ 当前已启用方案 A' : '点击切换为离线本地语音'}
+              {effSpeech.provider === 'local-neural'
+                ? '✓ 当前已启用方案 A'
+                : !desktop && showMobileLocalGuide
+                  ? '正在查看方案 A 说明'
+                  : '点击切换为离线本地语音'}
             </span>
           </div>
         </button>
@@ -271,8 +307,11 @@ export const VoiceStudioSection: React.FC = () => {
         {/* Track B Card */}
         <button
           type="button"
-          className={`wl-tts-compare-card ${effSpeech.provider === 'cloud-tts' ? 'selected' : ''}`}
-          onClick={() => updateSpeech({ provider: 'cloud-tts' })}
+          className={`wl-tts-compare-card ${effSpeech.provider === 'cloud-tts' && (desktop || !showMobileLocalGuide) ? 'selected' : ''}`}
+          onClick={() => {
+            setShowMobileLocalGuide(false);
+            updateSpeech({ provider: 'cloud-tts' });
+          }}
         >
           <div className="wl-tts-compare-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
@@ -305,7 +344,10 @@ export const VoiceStudioSection: React.FC = () => {
           type="button"
           className={`wl-check-pill ${effSpeech.provider === 'system' ? 'wl-btn-soft' : ''}`}
           style={{ padding: '4px 11px', fontSize: 12.5 }}
-          onClick={() => updateSpeech({ provider: 'system' })}
+          onClick={() => {
+            setShowMobileLocalGuide(false);
+            updateSpeech({ provider: 'system' });
+          }}
         >
           {effSpeech.provider === 'system'
             ? mobile
@@ -318,7 +360,7 @@ export const VoiceStudioSection: React.FC = () => {
       </div>
 
       {/* ==================== TRACK A PANEL: Local Neural Packs ==================== */}
-      {effSpeech.provider === 'local-neural' && (
+      {(effSpeech.provider === 'local-neural' || (!desktop && showMobileLocalGuide)) && (
         <div className="wl-tts-panel">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -347,7 +389,10 @@ export const VoiceStudioSection: React.FC = () => {
                 <button
                   type="button"
                   className="wl-btn wl-btn-soft wl-btn-sm"
-                  onClick={() => updateSpeech({ provider: 'cloud-tts' })}
+                  onClick={() => {
+                    setShowMobileLocalGuide(false);
+                    updateSpeech({ provider: 'cloud-tts' });
+                  }}
                 >
                   一键切换到方案 B · 云端人声 + 本地缓存
                 </button>
@@ -435,15 +480,16 @@ export const VoiceStudioSection: React.FC = () => {
                             <button
                               type="button"
                               className="wl-btn wl-btn-primary wl-btn-sm"
-                              disabled={!runtimeStatus.ok}
+                              disabled={!runtimeStatus.ok || Boolean(busyPacks[pack.id])}
                               onClick={() => void handleDownloadPack(pack.id)}
                             >
                               <Download size={13} />
-                              <span>一键下载 ({pack.sizeMB} MB)</span>
+                              <span>{busyPacks[pack.id] ? '正在处理…' : `一键下载 (${pack.sizeMB} MB)`}</span>
                             </button>
                             <button
                               type="button"
                               className="wl-btn wl-btn-soft wl-btn-sm"
+                              disabled={Boolean(busyPacks[pack.id])}
                               onClick={() => void handleImportPack(pack.id)}
                             >
                               <FolderInput size={13} />
@@ -466,6 +512,7 @@ export const VoiceStudioSection: React.FC = () => {
                             <button
                               type="button"
                               className="wl-btn wl-btn-soft wl-btn-sm"
+                              disabled={Boolean(busyPacks[pack.id])}
                               onClick={() => void handleImportPack(pack.id)}
                             >
                               <FolderInput size={13} />
@@ -474,6 +521,7 @@ export const VoiceStudioSection: React.FC = () => {
                             <button
                               type="button"
                               className="wl-btn wl-btn-ghost wl-btn-sm"
+                              disabled={Boolean(busyPacks[pack.id])}
                               onClick={() => void handleDeletePack(pack.id, pack.shortName)}
                               style={{ color: 'var(--ink-2)' }}
                             >
@@ -523,11 +571,18 @@ export const VoiceStudioSection: React.FC = () => {
                   onClick={() => {
                     const patch: Partial<SpeechSettings> = { cloudProtocol: p.protocol };
                     if (p.protocol === 'openai') {
+                      const prevUrl = (effSpeech.ttsBaseUrl || '').trim().replace(/\/+$/, '');
+                      const nextUrl = (p.baseUrl || '').trim().replace(/\/+$/, '');
                       if (p.baseUrl) patch.ttsBaseUrl = p.baseUrl;
                       if (p.model) patch.ttsModel = p.model;
                       if (p.voice) patch.ttsVoice = p.voice;
-                      if (p.id === 'siliconflow-cosyvoice' && !effSpeech.ttsApiKey && siliconflowSavedKey) {
-                        patch.ttsApiKey = siliconflowSavedKey;
+                      if (p.id === 'siliconflow-cosyvoice') {
+                        if (!effSpeech.ttsApiKey && siliconflowSavedKey) {
+                          patch.ttsApiKey = siliconflowSavedKey;
+                        }
+                      } else if (prevUrl !== nextUrl) {
+                        // Isolate cloud TTS API key per preset endpoint so a SiliconFlow/relay key isn't leaked to a different provider
+                        patch.ttsApiKey = '';
                       }
                     } else if (p.protocol === 'gemini' && !effSpeech.geminiTtsKey && geminiSavedKey) {
                       patch.geminiTtsKey = geminiSavedKey;
@@ -630,7 +685,7 @@ export const VoiceStudioSection: React.FC = () => {
                       className="wl-input"
                       style={{ padding: '6px 10px', fontSize: 12.5 }}
                       placeholder={slot.placeholder}
-                      value={effSpeech.azureVoices?.[slot.lang] || DEFAULT_AZURE_VOICES[slot.lang]}
+                      value={effSpeech.azureVoices?.[slot.lang] ?? DEFAULT_AZURE_VOICES[slot.lang]}
                       onChange={(e) => updateSpeech({ azureVoices: { [slot.lang]: e.target.value } })}
                     />
                   </label>
@@ -924,6 +979,7 @@ export const VoiceStudioSection: React.FC = () => {
                 className={`wl-seg-btn ${effSpeech.rate === opt.value ? 'active' : ''}`}
                 onClick={() => updateSpeech({ rate: opt.value as SpeechRate })}
               >
+                {effSpeech.rate === opt.value && <SpringPillBg layoutId="wl-seg-voice-rate" />}
                 {opt.label}
               </button>
             ))}
@@ -955,6 +1011,7 @@ export const VoiceStudioSection: React.FC = () => {
               onClick={() => updateSpeech({ showInlineSpeakButtons: false })}
               title="默认关闭以保持正文简洁；需要朗读时直接划选外语词句点「朗读」即可"
             >
+              {!effSpeech.showInlineSpeakButtons && <SpringPillBg layoutId="wl-seg-voice-inline" />}
               关闭 · 划词朗读（默认整洁）
             </button>
             <button
@@ -963,6 +1020,7 @@ export const VoiceStudioSection: React.FC = () => {
               onClick={() => updateSpeech({ showInlineSpeakButtons: true })}
               title="在每个外语单词、假名和例句旁直接显示小喇叭按钮"
             >
+              {effSpeech.showInlineSpeakButtons && <SpringPillBg layoutId="wl-seg-voice-inline" />}
               开启 · 文中显示小喇叭
             </button>
           </div>
@@ -984,6 +1042,9 @@ export const VoiceStudioSection: React.FC = () => {
                 className={`wl-seg-btn ${(effSpeech.furiganaPosition || 'inline') === pos.id ? 'active' : ''}`}
                 onClick={() => updateSpeech({ furiganaPosition: pos.id })}
               >
+                {(effSpeech.furiganaPosition || 'inline') === pos.id && (
+                  <SpringPillBg layoutId="wl-seg-voice-furi" />
+                )}
                 {pos.label}
               </button>
             ))}

@@ -73,16 +73,26 @@ export const QuestionCropModal: React.FC<QuestionCropModalProps> = ({
   const [box, setBox] = useState<NormalizedRect>(DEFAULT_CROP);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [exporting, setExporting] = useState(false);
+  const [cropError, setCropError] = useState('');
   const imgRef = useRef<HTMLImageElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const aliveRef = useRef(true);
 
   useBackLayer(open && Boolean(imageSrc), onCancel, 48);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || !imageSrc) return;
     setBox(DEFAULT_CROP);
     setNaturalSize({ w: 0, h: 0 });
+    setCropError('');
   }, [open, imageSrc]);
 
   if (!open || !imageSrc) return null;
@@ -165,6 +175,7 @@ export const QuestionCropModal: React.FC<QuestionCropModalProps> = ({
     const img = imgRef.current;
     if (!img || !naturalSize.w || !naturalSize.h || exporting) return;
     setExporting(true);
+    setCropError('');
     try {
       const { sx, sy, sw, sh } = computePixelCropRect(box, naturalSize.w, naturalSize.h);
       // Cap output longest edge to 2000px for crisp OCR + low token overhead
@@ -187,9 +198,14 @@ export const QuestionCropModal: React.FC<QuestionCropModalProps> = ({
       );
       if (!blob) throw new Error('Failed to encode cropped image');
       const arrayBuffer = await blob.arrayBuffer();
+      if (!aliveRef.current || !open) return;
       onConfirm({ arrayBuffer, mime: 'image/jpeg', size: arrayBuffer.byteLength, rect: box });
+    } catch (err) {
+      if (aliveRef.current) {
+        setCropError(err instanceof Error ? err.message : '图片裁剪失败，请重试或改用整页识图。');
+      }
     } finally {
-      setExporting(false);
+      if (aliveRef.current) setExporting(false);
     }
   };
 
@@ -246,6 +262,10 @@ export const QuestionCropModal: React.FC<QuestionCropModalProps> = ({
                   const el = e.currentTarget;
                   setNaturalSize({ w: el.naturalWidth || 1200, h: el.naturalHeight || 900 });
                 }}
+                onError={() => {
+                  setNaturalSize({ w: 0, h: 0 });
+                  setCropError('无法读取这张图片，请关闭后重新选择图片或直接上传原图。');
+                }}
               />
 
               {/* Dimmed exterior masks */}
@@ -292,6 +312,10 @@ export const QuestionCropModal: React.FC<QuestionCropModalProps> = ({
               </div>
             </div>
           </div>
+
+          {cropError && (
+            <div style={{ fontSize: 12.5, color: 'var(--err)', lineHeight: 1.5 }}>{cropError}</div>
+          )}
 
           <div className="wl-qcrop-footer">
             <button

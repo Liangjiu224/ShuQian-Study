@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRightLeft, Check, Crop, RotateCcw, X, ZoomIn, ZoomOut } from './ShuQianIcons';
+import { SpringPillBg } from './SpringPillBg';
 import { useBackLayer } from '../core/navigation/back-stack';
 import { isMobileNative } from '../core/platform';
 
@@ -94,27 +95,61 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [previewCardOverlay, setPreviewCardOverlay] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [imgError, setImgError] = useState('');
 
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const wheelUpdateRef = useRef<(dy: number) => void>(() => {});
+  const aliveRef = useRef(true);
   const dragRef = useRef<{ startX: number; startY: number; initX: number; initY: number } | null>(null);
   const pinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!open || !imageSrc) return;
+    let active = true;
     setAspectMode(isMobileOrTablet ? 'viewport' : '16:9');
     setFlipped(false);
     setZoom(1);
     setOffset({ x: 0, y: 0 });
+    setNaturalSize({ w: 0, h: 0 });
+    setImgError('');
     const img = new Image();
     img.onload = () => {
+      if (!active) return;
       imgRef.current = img;
       setNaturalSize({ w: img.naturalWidth || 1600, h: img.naturalHeight || 900 });
     };
+    img.onerror = () => {
+      if (!active) return;
+      imgRef.current = null;
+      setImgError('无法加载所选图片，请确认文件完整并重试。');
+    };
     img.src = imageSrc;
     return () => {
+      active = false;
       imgRef.current = null;
     };
   }, [open, imageSrc, isMobileOrTablet]);
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!open || !imageSrc || !stageEl) return;
+    const onWheel = (ev: WheelEvent) => {
+      ev.preventDefault();
+      wheelUpdateRef.current(ev.deltaY);
+    };
+    stageEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => stageEl.removeEventListener('wheel', onWheel);
+  }, [open, imageSrc]);
 
   useBackLayer(open && Boolean(imageSrc), onCancel, 40);
 
@@ -158,6 +193,7 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
     setZoom(z);
     setOffset((prev) => clampOffset(prev.x, prev.y, natW * nextScale, natH * nextScale));
   };
+  wheelUpdateRef.current = (dy: number) => updateZoom(zoom + (dy > 0 ? -0.1 : 0.1));
 
   const handleConfirm = () => {
     const img = imgRef.current;
@@ -168,17 +204,18 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
       const imgTop = (stageH - dispH) / 2 + clamped.y;
       const sx = Math.max(0, -imgLeft / totalScale);
       const sy = Math.max(0, -imgTop / totalScale);
-      const sw = Math.min(natW - sx, stageW / totalScale);
-      const sh = Math.min(natH - sy, stageH / totalScale);
+      const sw = Math.max(1, Math.min(natW - sx, stageW / totalScale));
+      const sh = Math.max(1, Math.min(natH - sy, stageH / totalScale));
+      const cropAspect = sw / sh;
 
       let outW: number;
       let outH: number;
-      if (aspect >= 1) {
+      if (cropAspect >= 1) {
         outW = Math.min(1920, Math.max(1080, Math.round(sw)));
-        outH = Math.max(640, Math.round(outW / aspect));
+        outH = Math.max(1, Math.round(outW / cropAspect));
       } else {
         outH = Math.min(1920, Math.max(1280, Math.round(sh)));
-        outW = Math.max(540, Math.round(outH * aspect));
+        outW = Math.max(1, Math.round(outH * cropAspect));
       }
 
       const canvas = document.createElement('canvas');
@@ -186,13 +223,17 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
       canvas.height = outH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, outW, outH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-      onConfirm(dataUrl);
+      if (aliveRef.current) onConfirm(dataUrl);
+    } catch {
+      if (aliveRef.current) setImgError('裁切壁纸失败，请重试或换一张图片。');
     } finally {
-      setExporting(false);
+      if (aliveRef.current) setExporting(false);
     }
   };
 
@@ -227,6 +268,7 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
                       setOffset({ x: 0, y: 0 });
                     }}
                   >
+                    {aspectMode === item.id && <SpringPillBg layoutId="wl-seg-crop-aspect" />}
                     {item.label}
                   </button>
                 ))}
@@ -259,10 +301,12 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
           </div>
 
           <div
+            ref={stageRef}
             className="wl-crop-stage"
             style={{ width: stageW, height: stageH, margin: '0 auto', touchAction: 'none' }}
             onMouseDown={(e) => {
               e.preventDefault();
+              dragCleanupRef.current?.();
               dragRef.current = { startX: e.clientX, startY: e.clientY, initX: clamped.x, initY: clamped.y };
               document.body.style.userSelect = 'none';
               const onMove = (mv: MouseEvent) => {
@@ -276,9 +320,13 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
                 document.body.style.userSelect = '';
                 window.removeEventListener('mousemove', onMove);
                 window.removeEventListener('mouseup', onUp);
+                window.removeEventListener('blur', onUp);
+                if (dragCleanupRef.current === onUp) dragCleanupRef.current = null;
               };
+              dragCleanupRef.current = onUp;
               window.addEventListener('mousemove', onMove);
               window.addEventListener('mouseup', onUp);
+              window.addEventListener('blur', onUp);
             }}
             onTouchStart={(e) => {
               if (e.touches.length === 2) {
@@ -311,11 +359,12 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
               if (e.touches.length < 2) pinchRef.current = null;
               if (e.touches.length === 0) dragRef.current = null;
             }}
-            onWheel={(e) => {
-              e.preventDefault();
-              updateZoom(zoom + (e.deltaY > 0 ? -0.1 : 0.1));
-            }}
           >
+            {imgError ? (
+              <div style={{ display: 'grid', placeItems: 'center', height: '100%', padding: 16, textAlign: 'center', color: 'var(--err)', fontSize: 13 }}>
+                {imgError}
+              </div>
+            ) : (
             <img
               src={imageSrc}
               alt="待裁切壁纸"
@@ -327,6 +376,7 @@ export const WallpaperCropModal: React.FC<WallpaperCropModalProps> = ({
                 top: Math.round((stageH - dispH) / 2 + clamped.y),
               }}
             />
+            )}
             <div className="wl-crop-grid" aria-hidden="true" />
             {previewCardOverlay && (
               <div className="wl-crop-preview-card" aria-hidden="true">

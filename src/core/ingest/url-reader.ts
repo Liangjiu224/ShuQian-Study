@@ -11,6 +11,23 @@ export interface ExtractedWebArticle {
 
 const MAX_ARTICLE_CHARS = 24000;
 
+export function isBlockedLocalHostname(rawHost: string): boolean {
+  const h = String(rawHost || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) {
+    return true;
+  }
+  const m172 = h.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.') || h.startsWith('::ffff:192.168.') || h.startsWith('::ffff:169.254.')) {
+    return true;
+  }
+  return false;
+}
+
 export function normalizeWebUrl(raw: string): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
@@ -19,6 +36,8 @@ export function normalizeWebUrl(raw: string): string | null {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    if (parsed.username || parsed.password) return null;
+    if (isBlockedLocalHostname(parsed.hostname)) return null;
     return parsed.toString();
   } catch {
     return null;
@@ -35,11 +54,11 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
       const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     })
     .replace(/&#(\d+);/g, (_m, dec: string) => {
       const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+      return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
     });
 }
 
@@ -152,24 +171,44 @@ export async function fetchWebArticle(rawUrl: string): Promise<ExtractedWebArtic
     const res = await CapacitorHttp.get({
       url,
       responseType: 'text',
+      connectTimeout: 10000,
+      readTimeout: 14000,
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
         Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
       },
     });
+    if (res.url && !normalizeWebUrl(res.url)) {
+      throw new Error('安全保护：目标网页跳转到受限内网地址，已拦截。');
+    }
     if (res.status < 200 || res.status >= 400) {
       throw new Error(`目标网页返回状态码 HTTP ${res.status}`);
     }
-    html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+    const rawStr = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+    html = rawStr.slice(0, 1_800_000);
     finalUrl = res.url || url;
   } else {
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`抓取网页失败（HTTP ${res.status}），若受跨域限制请在桌面版或手机 App 中使用。`);
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 14000) : null;
+    try {
+      const res = await fetch(url, { signal: ctrl?.signal });
+      if (res.url && !normalizeWebUrl(res.url)) {
+        throw new Error('安全保护：目标网页跳转到受限内网地址，已拦截。');
+      }
+      if (!res.ok) {
+        throw new Error(`抓取网页失败（HTTP ${res.status}），若受跨域限制请在桌面版或手机 App 中使用。`);
+      }
+      html = (await res.text()).slice(0, 1_800_000);
+      finalUrl = res.url || url;
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        throw new Error('抓取网页超时（超过 14 秒）');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    html = await res.text();
-    finalUrl = res.url || url;
   }
 
   const article = extractArticleFromHtml(html, finalUrl);

@@ -41,10 +41,24 @@ function escapeHtml(text: string): string {
 }
 
 function stripRichMarkers(md: string): string {
-  return (md || '')
-    .replace(/==([^=\n]+)==/g, '**$1**')
-    .replace(/!!([^!\n]+)!!/g, '**$1**')
+  const src = md || '';
+  if (!src) return '';
+  const masks: string[] = [];
+  const mask = (raw: string) => {
+    const idx = masks.length;
+    masks.push(raw);
+    return `\uE000WLWK${idx}\uE001`;
+  };
+  const work = src
+    .replace(/```[\s\S]*?```/g, mask)
+    .replace(/`[^`\n]+`/g, mask)
+    .replace(/\$\$[\s\S]*?\$\$/g, mask)
+    .replace(/(?<!\\)\$(?!\$)(?:\\[^\n]|[^$\\\n])+\$/g, mask)
+    .replace(/==([^\n=](?:[^\n]*?[^\n=])?)==/g, '**$1**')
+    .replace(/!!([^\n!](?:[^\n]*?[^\n!])?)!!/g, '**$1**')
     .replace(/::(?:red|yellow|green|blue)\[([^\]]+)\](?:::)?/g, '**$1**');
+
+  return masks.length ? work.replace(/\uE000WLWK(\d+)\uE001/g, (_m, i) => masks[Number(i)] ?? '') : work;
 }
 
 /**
@@ -433,29 +447,38 @@ export function printWeaknessHandout(
   iframe.setAttribute('aria-hidden', 'true');
   document.body.appendChild(iframe);
 
-  const cleanup = () => {
-    window.setTimeout(() => {
-      try {
-        iframe.remove();
-      } catch {}
-    }, 1200);
+  let cleaned = false;
+  let fallbackTimer: number | undefined;
+  const cleanupNow = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (fallbackTimer !== undefined) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
+    }
+    try {
+      iframe.remove();
+    } catch {}
   };
 
   try {
     const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (!doc || !iframe.contentWindow) {
-      cleanup();
+    const win = iframe.contentWindow;
+    if (!doc || !win) {
+      cleanupNow();
       return false;
     }
+    win.addEventListener('afterprint', cleanupNow, { once: true });
+    window.addEventListener('afterprint', cleanupNow, { once: true });
+    fallbackTimer = window.setTimeout(cleanupNow, 60_000);
     doc.open();
     doc.write(html);
     doc.close();
-    iframe.contentWindow.focus();
-    iframe.contentWindow.print();
-    cleanup();
+    win.focus();
+    win.print();
     return true;
   } catch {
-    cleanup();
+    cleanupNow();
     return false;
   }
 }

@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -82,7 +83,7 @@ namespace WarmLampInstaller
         public const string DisplayName = "舒芊 (ShuQian)";
         public const string ShortName = "舒芊";
         public const string ExeName = "ShuQian.exe";
-        public const string AppVersion = "3.2.1";
+        public const string AppVersion = "3.3.2";
         public const string MagicFooter = "WLMPZIP1";
 
         [STAThread]
@@ -1204,25 +1205,9 @@ namespace WarmLampInstaller
                         if (!upgrading && !File.Exists(manifest) && File.Exists(System.IO.Path.Combine(targetDir, "Uninstall.exe")))
                             throw new IOException("此目录已有其他卸载程序，请选择专用文件夹。");
 
-                        // Gracefully close any running ShuQian instance in targetDir before upgrading so EXE/icon overwrite cleanly
+                        // Gracefully ask any running ShuQian instance in targetDir to flush & exit before Kill fallback
                         SetProgress(6, "正在检查运行中的舒芊进程...");
-                        foreach (var p in Process.GetProcessesByName("ShuQian").Concat(Process.GetProcessesByName("WarmLamp")))
-                        {
-                            using (p)
-                            {
-                                try
-                                {
-                                    string fn = p.MainModule.FileName;
-                                    if (string.Equals(fn, System.IO.Path.Combine(targetDir, SetupApp.ExeName), StringComparison.OrdinalIgnoreCase) ||
-                                        string.Equals(fn, System.IO.Path.Combine(targetDir, "WarmLamp.exe"), StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        p.Kill();
-                                        p.WaitForExit(3000);
-                                    }
-                                }
-                                catch { }
-                            }
-                        }
+                        CloseRunningShuQianProcesses(targetDir);
 
                         Directory.CreateDirectory(targetDir);
                         SetProgress(8, "正在解压「舒芊」核心程序...");
@@ -1446,15 +1431,33 @@ namespace WarmLampInstaller
                 }
             };
             _keepUserDataCb = MakeCleanCheckBox("保留我的学习资料、思维模型与学习记忆（推荐）", true);
-            uninstStack.Children.Add(dirBox);
-            uninstStack.Children.Add(_keepUserDataCb);
-            uninstStack.Children.Add(new TextBlock
+            var resolvedDataDirs = ResolveUserDataDirs(resolvedDir);
+            var dataPathNotice = new TextBlock
             {
-                Text = "勾选后仅清除程序文件与快捷方式，下次重装即可无缝继续。",
+                Text = resolvedDataDirs.Count > 0
+                    ? "若取消勾选，将一并清除以下学习数据目录（含离线语音包）：\n" + string.Join("\n", resolvedDataDirs)
+                    : "勾选后仅清除程序文件与快捷方式，下次重装即可无缝继续。",
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Ink3Color),
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 8, 0, 0)
-            });
+            };
+            _keepUserDataCb.Checked += (s, e) =>
+            {
+                dataPathNotice.Text = "勾选后仅清除程序文件与快捷方式，下次重装即可无缝继续。";
+                dataPathNotice.Foreground = new SolidColorBrush(Ink3Color);
+            };
+            _keepUserDataCb.Unchecked += (s, e) =>
+            {
+                dataPathNotice.Text = resolvedDataDirs.Count > 0
+                    ? "注意：取消勾选将删除以下学习数据目录（含离线语音包，不可恢复）：\n" + string.Join("\n", resolvedDataDirs)
+                    : "注意：取消勾选将清理本地学习数据与配置目录。";
+                dataPathNotice.Foreground = new SolidColorBrush(ErrColor);
+            };
+            dataPathNotice.Text = "勾选后仅清除程序文件与快捷方式，下次重装即可无缝继续。";
+            uninstStack.Children.Add(dirBox);
+            uninstStack.Children.Add(_keepUserDataCb);
+            uninstStack.Children.Add(dataPathNotice);
             bodyCard.Child = uninstStack;
 
             DockPanel.SetDock(bodyCard, Dock.Top);
@@ -1520,23 +1523,7 @@ namespace WarmLampInstaller
                     string manifest = PayloadPath(installDir, InstallManifest);
                     var installedFiles = ReadManifest(manifest).Select(name => PayloadPath(installDir, name)).ToArray();
                     SetProgress(20, "正在关闭运行中的舒芊...");
-                    foreach (var p in Process.GetProcessesByName("ShuQian").Concat(Process.GetProcessesByName("WarmLamp")))
-                    {
-                        using (p)
-                        {
-                            try
-                            {
-                                string fn = p.MainModule.FileName;
-                                if (string.Equals(fn, System.IO.Path.Combine(installDir, SetupApp.ExeName), StringComparison.OrdinalIgnoreCase) ||
-                                    string.Equals(fn, System.IO.Path.Combine(installDir, "WarmLamp.exe"), StringComparison.OrdinalIgnoreCase))
-                                {
-                                    p.Kill();
-                                    p.WaitForExit(3000);
-                                }
-                            }
-                            catch { }
-                        }
-                    }
+                    CloseRunningShuQianProcesses(installDir);
 
                     SetProgress(45, "正在安排清理安装目录...");
                     foreach (string file in installedFiles) { if (File.Exists(file)) File.Delete(file); }
@@ -1580,12 +1567,12 @@ namespace WarmLampInstaller
 
                     if (removeUserData)
                     {
-                        string userData = System.IO.Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                            "warmlamp-study");
-                        if (Directory.Exists(userData))
+                        foreach (string dataDir in ResolveUserDataDirs(installDir))
                         {
-                            try { Directory.Delete(userData, true); } catch { }
+                            if (Directory.Exists(dataDir))
+                            {
+                                try { Directory.Delete(dataDir, true); } catch { }
+                            }
                         }
                     }
 
@@ -1619,6 +1606,109 @@ namespace WarmLampInstaller
                 _isBusy = false;
                 ShowErrorView(PathError(ex));
             }
+        }
+
+        private static void CloseRunningShuQianProcesses(string targetDir)
+        {
+            foreach (var p in Process.GetProcessesByName("ShuQian").Concat(Process.GetProcessesByName("WarmLamp")))
+            {
+                using (p)
+                {
+                    try
+                    {
+                        string fn = p.MainModule.FileName;
+                        if (string.Equals(fn, System.IO.Path.Combine(targetDir, SetupApp.ExeName), StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(fn, System.IO.Path.Combine(targetDir, "WarmLamp.exe"), StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool exited = false;
+                            try
+                            {
+                                if (p.CloseMainWindow())
+                                {
+                                    exited = p.WaitForExit(3500);
+                                }
+                            }
+                            catch { }
+                            if (!exited && !p.HasExited)
+                            {
+                                p.Kill();
+                                p.WaitForExit(3000);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private static List<string> ResolveUserDataDirs(string installDir)
+        {
+            var found = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> addIfExists = (p) =>
+            {
+                if (string.IsNullOrWhiteSpace(p)) return;
+                try
+                {
+                    string full = System.IO.Path.GetFullPath(p);
+                    if (seen.Add(full) && Directory.Exists(full))
+                    {
+                        found.Add(full);
+                    }
+                }
+                catch { }
+            };
+
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string[] appDataDirs = new[]
+            {
+                System.IO.Path.Combine(appData, "warmlamp-study"),
+                System.IO.Path.Combine(appData, "舒芊"),
+            };
+
+            // Read custom dataDir from data-dir.json BEFORE deleting %APPDATA% directories
+            foreach (string ud in appDataDirs)
+            {
+                string cfgFile = System.IO.Path.Combine(ud, "data-dir.json");
+                if (File.Exists(cfgFile))
+                {
+                    try
+                    {
+                        string raw = File.ReadAllText(cfgFile, Encoding.UTF8);
+                        var m = Regex.Match(raw, "\"dataDir\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                        if (m.Success)
+                        {
+                            string unescaped = Regex.Unescape(m.Groups[1].Value);
+                            addIfExists(unescaped);
+                        }
+                    }
+                    catch { }
+                }
+                addIfExists(ud);
+            }
+
+            // Also include default non-C ShuQianData location (install drive or D:\..Z:\ShuQianData)
+            try
+            {
+                string sysDrive = (Environment.GetEnvironmentVariable("SystemDrive") ?? "C:").Substring(0, 2).ToUpperInvariant();
+                string installRoot = System.IO.Path.GetPathRoot(installDir) ?? "";
+                if (!string.IsNullOrEmpty(installRoot) && !installRoot.StartsWith(sysDrive, StringComparison.OrdinalIgnoreCase))
+                {
+                    addIfExists(System.IO.Path.Combine(installRoot, "ShuQianData"));
+                }
+                foreach (char drvLetter in "DEFGHIJKLMNOPQRSTUVWXYZ")
+                {
+                    string candidate = drvLetter + ":\\ShuQianData";
+                    if (Directory.Exists(candidate))
+                    {
+                        addIfExists(candidate);
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            return found;
         }
 
         private static void CreateShortcut(string shortcutPath, string targetPath, string workingDir, string description, string args, string iconLocation)

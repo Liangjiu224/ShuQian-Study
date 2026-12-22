@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('warmlamp', {
   readStore: () => ipcRenderer.invoke('store:read'),
   writeStore: (json: string) => ipcRenderer.invoke('store:write', json),
   flushStore: (json: string) => ipcRenderer.sendSync('store:flush', json),
+  readMedia: (id: string) => ipcRenderer.invoke('media:read', id),
+  writeMedia: (id: string, dataUrl: string) => ipcRenderer.invoke('media:write', id, dataUrl),
+  writeMediaSync: (id: string, dataUrl: string) => ipcRenderer.sendSync('media:write-sync', id, dataUrl),
+  pruneMedia: (keepIds: string[]) => ipcRenderer.invoke('media:prune', keepIds),
   pickFiles: () => ipcRenderer.invoke('files:pick'),
   windowMinimize: () => ipcRenderer.send('window:minimize'),
   windowToggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
@@ -48,6 +52,41 @@ contextBridge.exposeInMainWorld('warmlamp', {
     ipcRenderer.invoke('tts:cache-write', key, base64, mime),
   ttsCacheStats: () => ipcRenderer.invoke('tts:cache-stats'),
   ttsCacheClear: () => ipcRenderer.invoke('tts:cache-clear'),
+  isKeyEncryptionAvailable: () => ipcRenderer.invoke('security:key-encryption-available'),
+  netStreamStart: (params: {
+    requestId: string;
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+  }) => ipcRenderer.invoke('net:stream-start', params),
+  netStreamAbort: (requestId: string) => ipcRenderer.send('net:stream-abort', requestId),
+  onNetStreamEvent: (
+    cb: (payload: {
+      requestId: string;
+      type: 'response' | 'chunk' | 'end' | 'error';
+      status?: number;
+      statusText?: string;
+      headers?: Record<string, string>;
+      chunkBase64?: string;
+      error?: string;
+    }) => void
+  ) => {
+    const listener = (
+      _e: Electron.IpcRendererEvent,
+      payload: {
+        requestId: string;
+        type: 'response' | 'chunk' | 'end' | 'error';
+        status?: number;
+        statusText?: string;
+        headers?: Record<string, string>;
+        chunkBase64?: string;
+        error?: string;
+      }
+    ) => cb(payload);
+    ipcRenderer.on('net:stream-event', listener);
+    return () => ipcRenderer.removeListener('net:stream-event', listener);
+  },
   lanSyncStart: (params: { backupJson: string; ttlMs?: number }) =>
     ipcRenderer.invoke('lan-sync:start', params),
   lanSyncUpdate: (backupJson: string) => ipcRenderer.invoke('lan-sync:update', backupJson),

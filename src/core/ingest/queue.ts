@@ -3,7 +3,6 @@ import { extractJsonObject } from '../ai/jsonl-parser';
 import {
   buildBatchQuestionTagPrompt,
   buildMaterialIngestPrompt,
-  buildWholePaperAssessmentPrompt,
 } from '../pedagogy/prompts';
 import {
   AppSettings,
@@ -187,57 +186,143 @@ export function mergeReanalyzedQuestions(previous: QuestionItem[], analyzed: Que
   );
 }
 
+/**
+ * Synthesizes a compact, backward-compatible `MaterialAssessment` locally in 0ms
+ * directly from extracted questions & tags without an extra slow LLM call.
+ */
+export function synthesizeLocalAssessment(questions: QuestionItem[]): MaterialAssessment {
+  const tagCounts = new Map<string, number>();
+  const typeCounts = new Map<string, number>();
+  for (const q of questions) {
+    if (q.subjectTag) tagCounts.set(q.subjectTag, (tagCounts.get(q.subjectTag) || 0) + 1);
+    if (q.questionType) typeCounts.set(q.questionType, (typeCounts.get(q.questionType) || 0) + 1);
+  }
+  const tagStats = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]);
+  const typeStats = [...typeCounts.entries()].sort((a, b) => b[1] - a[1]);
+
+  return {
+    summary: `已整理出 ${questions.length} 道原题，可直接按题号或考点开练。`,
+    knowledgeMap: tagStats.slice(0, 8).map(([name, count], i) => ({
+      name,
+      importance: i < 3 ? '核心' : i < 6 ? '重要' : '拓展',
+      questionCount: count,
+      brief: `本资料共包含 ${count} 道相关题目`,
+    })),
+    questionTypes: typeStats.map(([type, count]) => ({
+      type,
+      count,
+      tip: '抓准题干条件，按步拆解核验',
+    })),
+    difficultyOverview: '已按原题顺序整理完成，可按需跳题学习。',
+    recommendedOrder: questions.slice(0, 8).map((q) => q.indexLabel),
+    studyAdvice: '首次进入可选择「AI 引导」或「期末速通」，后续一键继续上次进度。',
+  };
+}
+
 function normalizeAssessment(
   raw: Partial<MaterialAssessment> | undefined,
   questions: QuestionItem[]
 ): MaterialAssessment {
-  const typeCounts = new Map<string, number>();
-  for (const q of questions) {
-    typeCounts.set(q.questionType, (typeCounts.get(q.questionType) || 0) + 1);
-  }
-  const fallbackTypes = [...typeCounts.entries()].map(([type, count]) => ({
-    type,
-    count,
-    tip: '先做 15 秒学前摸底，抓准题干关键词再一步步拆解',
-  }));
+  const local = synthesizeLocalAssessment(questions);
+  if (!raw) return local;
 
-  const parsedTypes = Array.isArray(raw?.questionTypes)
-    ? raw!.questionTypes.filter(
+  const parsedTypes = Array.isArray(raw.questionTypes)
+    ? raw.questionTypes.filter(
         (q) => q && typeof q.type === 'string' && typeof q.tip === 'string' && typeof q.count === 'number'
+      )
+    : [];
+  const parsedMap = Array.isArray(raw.knowledgeMap)
+    ? raw.knowledgeMap.filter(
+        (k) => k && typeof k.name === 'string' && typeof k.brief === 'string' && typeof k.importance === 'string'
       )
     : [];
 
   return {
-    summary: str(raw?.summary) || `这份资料已整理出 ${questions.length} 道题，你可以按考点筛选或按顺序一题题轻松攻克。`,
-    knowledgeMap: Array.isArray(raw?.knowledgeMap)
-      ? raw!.knowledgeMap.filter(
-          (k) => k && typeof k.name === 'string' && typeof k.brief === 'string' && typeof k.importance === 'string'
-        )
-      : [],
-    questionTypes: parsedTypes.length > 0 ? parsedTypes : fallbackTypes,
-    difficultyOverview: str(raw?.difficultyOverview) || '整体覆盖全面，适合由浅入深逐个击破。',
+    summary: str(raw.summary) || local.summary,
+    knowledgeMap: parsedMap.length > 0 ? parsedMap : local.knowledgeMap,
+    questionTypes: parsedTypes.length > 0 ? parsedTypes : local.questionTypes,
+    difficultyOverview: str(raw.difficultyOverview) || local.difficultyOverview,
     recommendedOrder:
-      Array.isArray(raw?.recommendedOrder) && raw!.recommendedOrder.length > 0
-        ? strings(raw!.recommendedOrder)
-        : questions.slice(0, 8).map((q) => q.indexLabel),
-    studyAdvice: str(raw?.studyAdvice) || '每道题先花 15 秒做好摸底，遇到听不懂的词随时划词在侧栏追问。',
+      Array.isArray(raw.recommendedOrder) && raw.recommendedOrder.length > 0
+        ? strings(raw.recommendedOrder)
+        : local.recommendedOrder,
+    studyAdvice: str(raw.studyAdvice) || local.studyAdvice,
   };
 }
 
-function splitLongTextIntoChunks(text: string, maxChunkChars = 3200): string[] {
+function sliceOversizedUnit(unit: string, maxChunkChars: number): string[] {
+  const pieces: string[] = [];
+  let cursor = 0;
+  while (cursor < unit.length) {
+    if (unit.length - cursor <= maxChunkChars) {
+      const tail = unit.slice(cursor).trim();
+      if (tail) pieces.push(tail);
+      break;
+    }
+    const windowEnd = cursor + maxChunkChars;
+    const minBreak = cursor + Math.floor(maxChunkChars * 0.72);
+    let cut = -1;
+    for (let i = windowEnd - 1; i >= minBreak; i--) {
+      if (/[。！？.!?;\n\s]/.test(unit[i])) {
+        cut = i + 1;
+        break;
+      }
+    }
+    if (cut === -1) cut = windowEnd;
+    const part = unit.slice(cursor, cut).trim();
+    if (part) pieces.push(part);
+    cursor = cut;
+  }
+  return pieces;
+}
+
+export function splitLongTextIntoChunks(text: string, maxChunkChars = 3200): string[] {
+  const safeLimit = Math.max(200, maxChunkChars);
   const paragraphs = text.split(/\n{2,}/);
-  const chunks: string[] = [];
-  let current = '';
-  for (const p of paragraphs) {
-    if (current.length + p.length + 2 > maxChunkChars && current.trim()) {
-      chunks.push(current.trim());
-      current = p;
-    } else {
-      current = current ? `${current}\n\n${p}` : p;
+  const units: Array<{ text: string; sep: string }> = [];
+
+  for (const rawPara of paragraphs) {
+    const para = rawPara.trim();
+    if (!para) continue;
+    if (para.length <= safeLimit) {
+      units.push({ text: para, sep: '\n\n' });
+      continue;
+    }
+    const lines = para.split('\n');
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.length <= safeLimit) {
+        units.push({ text: line, sep: '\n' });
+      } else {
+        for (const piece of sliceOversizedUnit(line, safeLimit)) {
+          units.push({ text: piece, sep: '\n' });
+        }
+      }
     }
   }
-  if (current.trim()) chunks.push(current.trim());
+
+  const chunks: string[] = [];
+  let current = '';
+  for (const unit of units) {
+    const sep = current ? unit.sep : '';
+    if (current && current.length + sep.length + unit.text.length > safeLimit) {
+      chunks.push(current);
+      current = unit.text;
+    } else {
+      current = current ? `${current}${sep}${unit.text}` : unit.text;
+    }
+  }
+  if (current) chunks.push(current);
   return chunks;
+}
+
+function isFatalIngestError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    /\b(401|402|403)\b/.test(msg) ||
+    /(?:API\s*Key|密钥无效|密钥错误|未配置|余额不足|额度|认证失败|Unauthorized|Forbidden|Payment Required)/i.test(msg)
+  );
 }
 
 function mapRawAiQuestions(
@@ -305,10 +390,14 @@ async function runStructuredExamBatchedAi(params: {
 }): Promise<{ title: string; subject: string; assessment: MaterialAssessment; questions: QuestionItem[] }> {
   const { materialId, fileName, detectedTitle, preParsed, hasImages, userNote, settings, onUpdate, signal } = params;
   const now = Date.now();
+  const keyedPreParsed = preParsed.map((pq, idx) => ({
+    keyNum: pq.globalIndex ?? idx + 1,
+    pq,
+  }));
   const BATCH_SIZE = 25;
-  const batches: PreParsedQuestion[][] = [];
-  for (let i = 0; i < preParsed.length; i += BATCH_SIZE) {
-    batches.push(preParsed.slice(i, i + BATCH_SIZE));
+  const batches: Array<Array<{ keyNum: number; pq: PreParsedQuestion }>> = [];
+  for (let i = 0; i < keyedPreParsed.length; i += BATCH_SIZE) {
+    batches.push(keyedPreParsed.slice(i, i + BATCH_SIZE));
   }
 
   const tagByNum = new Map<number, NonNullable<BatchTagResponse['items']>[number]>();
@@ -331,7 +420,16 @@ async function runStructuredExamBatchedAi(params: {
       let parsed: BatchTagResponse | null = null;
       for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
         try {
-          const messages = buildBatchQuestionTagPrompt(batch, fileName, settings.studentProfile);
+          const messages = buildBatchQuestionTagPrompt(
+            batch.map(({ keyNum, pq }) => ({
+              num: keyNum,
+              questionType: pq.questionType,
+              stem: pq.stem,
+              options: pq.options,
+            })),
+            fileName,
+            settings.studentProfile
+          );
           const raw = await completeChatOnce({
             provider: { ...settings.mainProvider, temperature: 0.2 },
             messages,
@@ -341,7 +439,7 @@ async function runStructuredExamBatchedAi(params: {
           });
           parsed = extractJsonObject<BatchTagResponse>(raw);
         } catch (err) {
-          if (signal?.aborted) throw err;
+          if (signal?.aborted || isFatalIngestError(err)) throw err;
           if (attempt === 1) {
             console.warn(`[ingest] Batch ${batchIdx + 1} tagging fallback:`, err);
           }
@@ -372,8 +470,8 @@ async function runStructuredExamBatchedAi(params: {
   const topSubject =
     [...subjectVotes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '综合';
 
-  const questions: QuestionItem[] = preParsed.map((pq) => {
-    const meta = tagByNum.get(pq.num);
+  const questions: QuestionItem[] = keyedPreParsed.map(({ keyNum, pq }) => {
+    const meta = tagByNum.get(keyNum);
     const prereqs =
       Array.isArray(meta?.prerequisites) && meta!.prerequisites.length > 0
         ? meta!.prerequisites
@@ -423,72 +521,10 @@ async function runStructuredExamBatchedAi(params: {
     };
   });
 
-  // Stage 2: Compact whole-paper assessment report
-  onUpdate({
-    progressPercent: 90,
-    progressText: `正在生成整卷体检报告（共 ${questions.length} 题）...`,
-  });
-
-  const tagCounts = new Map<string, number>();
-  const typeCounts = new Map<string, number>();
-  for (const q of questions) {
-    tagCounts.set(q.subjectTag, (tagCounts.get(q.subjectTag) || 0) + 1);
-    typeCounts.set(q.questionType, (typeCounts.get(q.questionType) || 0) + 1);
-  }
-  const tagStats = [...tagCounts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([tag, count]) => ({ tag, count }));
-  const typeStats = [...typeCounts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([type, count]) => ({ type, count }));
-
-  // Evenly sample 12 representative stems across the whole exam
-  const stride = Math.max(1, Math.floor(questions.length / 12));
-  const sampleStems: string[] = [];
-  for (let i = 0; i < questions.length && sampleStems.length < 12; i += stride) {
-    const q = questions[i];
-    sampleStems.push(`${q.indexLabel} [${q.subjectTag}]: ${q.stem.slice(0, 90)}`);
-  }
-
-  let assessResp: AssessmentOnlyResponse | null = null;
-  try {
-    const assessRaw = await completeChatOnce({
-      provider: { ...settings.mainProvider, temperature: 0.25 },
-      messages: buildWholePaperAssessmentPrompt({
-        fileName,
-        titleHint: detectedTitle,
-        subjectHint: topSubject,
-        totalQuestions: questions.length,
-        tagStats,
-        typeStats,
-        sampleStems,
-        profile: settings.studentProfile,
-        userNote,
-      }),
-      signal,
-      maxTokens: 2048,
-      jsonMode: true,
-    });
-    assessResp = extractJsonObject<AssessmentOnlyResponse>(assessRaw);
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    console.warn('[ingest] Whole-paper assessment fallback:', err);
-  }
-
-  const finalSubject = str(assessResp?.subject) || topSubject;
-  const finalTitle =
-    str(assessResp?.title) || detectedTitle || fileName.replace(/\.[^.]+$/, '') || '学习资料';
-  const assessment = normalizeAssessment(assessResp?.assessment, questions);
-
-  // Fill knowledgeMap from tagStats if AI assessment fell back
-  if (assessment.knowledgeMap.length === 0 && tagStats.length > 0) {
-    assessment.knowledgeMap = tagStats.slice(0, 8).map((t, i) => ({
-      name: t.tag,
-      importance: i < 3 ? '核心' : i < 6 ? '重要' : '拓展',
-      questionCount: t.count,
-      brief: `本卷共出现 ${t.count} 道相关题目`,
-    }));
-  }
+  // Stage 2: Zero-cost local compatible assessment synthesis (no extra slow whole-paper LLM call)
+  const finalSubject = topSubject;
+  const finalTitle = detectedTitle || fileName.replace(/\.[^.]+$/, '') || '学习资料';
+  const assessment = synthesizeLocalAssessment(questions);
 
   return {
     title: finalTitle,
@@ -551,8 +587,8 @@ export async function runMaterialIngestionPipeline(
       progressPercent: 60,
       progressText:
         preParsedExam.isStructuredExam
-          ? `文字已提取（共 ${preParsedExam.questions.length} 题），正在分批评估知识点...`
-          : '文字已提取，正在后台切分单题并生成整卷体检评估...',
+          ? `文字已提取（共 ${preParsedExam.questions.length} 题），正在分批标注知识点...`
+          : '文字已提取，正在后台切分原题与标注考点...',
     });
 
     const hasMainApi =
@@ -654,7 +690,7 @@ export async function runMaterialIngestionPipeline(
           );
           allQuestions.push(...qs);
         } catch (err) {
-          if (signal?.aborted) throw err;
+          if (signal?.aborted || isFatalIngestError(err)) throw err;
           console.warn(`[ingest] Chunk ${i + 1} fallback:`, err);
         }
       }
@@ -665,45 +701,9 @@ export async function runMaterialIngestionPipeline(
           : buildFallbackQuestions(materialId, extracted.rawText, detectedSubject, extracted.images.length > 0);
 
       callbacks.onUpdate({
-        progressPercent: 92,
-        progressText: '正在汇总整份资料体检报告...',
-      });
-
-      const tagCounts = new Map<string, number>();
-      const typeCounts = new Map<string, number>();
-      for (const q of finalQuestions) {
-        tagCounts.set(q.subjectTag, (tagCounts.get(q.subjectTag) || 0) + 1);
-        typeCounts.set(q.questionType, (typeCounts.get(q.questionType) || 0) + 1);
-      }
-
-      let assessResp: AssessmentOnlyResponse | null = null;
-      try {
-        const raw = await completeChatOnce({
-          provider: { ...settings.mainProvider, temperature: 0.25 },
-          messages: buildWholePaperAssessmentPrompt({
-            fileName: input.name,
-            titleHint: detectedTitle,
-            subjectHint: detectedSubject,
-            totalQuestions: finalQuestions.length,
-            tagStats: [...tagCounts.entries()].map(([tag, count]) => ({ tag, count })),
-            typeStats: [...typeCounts.entries()].map(([type, count]) => ({ type, count })),
-            sampleStems: finalQuestions.slice(0, 12).map((q) => `${q.indexLabel}: ${q.stem.slice(0, 90)}`),
-            profile: settings.studentProfile,
-            userNote: input.userNote,
-          }),
-          signal,
-          maxTokens: 2048,
-          jsonMode: true,
-        });
-        assessResp = extractJsonObject<AssessmentOnlyResponse>(raw);
-      } catch (err) {
-        if (signal?.aborted) throw err;
-      }
-
-      callbacks.onUpdate({
-        title: str(assessResp?.title) || detectedTitle,
-        subject: str(assessResp?.subject) || detectedSubject,
-        assessment: normalizeAssessment(assessResp?.assessment, finalQuestions),
+        title: detectedTitle,
+        subject: detectedSubject,
+        assessment: synthesizeLocalAssessment(finalQuestions),
         questions: finalQuestions,
         status: 'ready',
         progressPercent: 100,
@@ -751,7 +751,12 @@ export async function runMaterialIngestionPipeline(
 
     // Attach parsed reference answers if available and missing
     for (let i = 0; i < finalQuestions.length; i++) {
-      const refAns = preParsedExam.answerMap[i + 1];
+      const labelNumMatch = finalQuestions[i].indexLabel.match(/(\d+)/);
+      const qNum = labelMatchNum(labelNumMatch, i + 1);
+      const refAns =
+        preParsedExam.questions[i]?.referenceAnswer ??
+        preParsedExam.answerMap[qNum] ??
+        preParsedExam.answerMap[i + 1];
       if (refAns && !finalQuestions[i].hiddenScaffold?.referenceAnswer) {
         finalQuestions[i].hiddenScaffold = {
           keyInsight: finalQuestions[i].hiddenScaffold?.keyInsight || '',
@@ -773,6 +778,7 @@ export async function runMaterialIngestionPipeline(
       updatedAt: now,
     });
   } catch (err) {
+    if (signal?.aborted || (err as Error)?.name === 'AbortError') return;
     callbacks.onUpdate({
       status: 'error',
       subject: '待重试',
@@ -781,4 +787,8 @@ export async function runMaterialIngestionPipeline(
       updatedAt: Date.now(),
     });
   }
+}
+
+function labelMatchNum(m: RegExpMatchArray | null, fallback: number): number {
+  return m ? Number(m[1]) || fallback : fallback;
 }

@@ -73,21 +73,56 @@ function canUseVisionApi(settings: AppSettings): boolean {
   return Boolean(v.baseUrl && v.model && (v.apiKey || v.baseUrl.includes('localhost') || v.baseUrl.includes('127.0.0.1')));
 }
 
-async function runLocalTesseractOcr(images: string[], onProgress?: ProgressCallback, signal?: AbortSignal): Promise<string> {
-  onProgress?.(25, '正在启动本地离线 OCR 引擎（首次使用将缓存中文识别模型）...');
+type TesseractWorker = Awaited<ReturnType<typeof import('tesseract.js').createWorker>>;
+
+interface SharedTesseractHolder {
+  workerPromise?: Promise<TesseractWorker>;
+  worker?: TesseractWorker;
+  progressRef?: { current?: ProgressCallback };
+}
+
+async function createShuQianTesseractWorker(progressRef?: { current?: ProgressCallback }): Promise<TesseractWorker> {
   const { createWorker } = await import('tesseract.js');
-  const worker = await new Promise<Awaited<ReturnType<typeof createWorker>>>((resolve, reject) => {
+  return new Promise<TesseractWorker>((resolve, reject) => {
     createWorker(['chi_sim', 'eng'], 1, {
       errorHandler: (err) => reject(new Error(String(err))),
       logger: (m: { status?: string; progress?: number }) => {
         if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-          onProgress?.(Math.round(35 + m.progress * 50), `本地离线 OCR 识别中 ${Math.round(m.progress * 100)}%...`);
+          progressRef?.current?.(
+            Math.round(35 + m.progress * 50),
+            `本地离线 OCR 识别中 ${Math.round(m.progress * 100)}%...`
+          );
         } else if (m.status === 'loading language traineddata') {
-          onProgress?.(30, '正在加载本地中英文 OCR 字库...');
+          progressRef?.current?.(30, '正在加载本地中英文 OCR 字库...');
         }
       },
     }).then(resolve, reject);
   });
+}
+
+async function runLocalTesseractOcr(
+  images: string[],
+  onProgress?: ProgressCallback,
+  signal?: AbortSignal,
+  sharedTesseract?: SharedTesseractHolder
+): Promise<string> {
+  onProgress?.(25, '正在启动本地离线 OCR 引擎（首次使用将缓存中文识别模型）...');
+  let ownWorker: TesseractWorker | null = null;
+  let worker: TesseractWorker;
+
+  if (sharedTesseract) {
+    sharedTesseract.progressRef = { current: onProgress };
+    if (!sharedTesseract.workerPromise) {
+      sharedTesseract.workerPromise = createShuQianTesseractWorker(sharedTesseract.progressRef).then((w) => {
+        sharedTesseract.worker = w;
+        return w;
+      });
+    }
+    worker = await sharedTesseract.workerPromise;
+  } else {
+    ownWorker = await createShuQianTesseractWorker({ current: onProgress });
+    worker = ownWorker;
+  }
 
   try {
     const pages: string[] = [];
@@ -106,7 +141,9 @@ async function runLocalTesseractOcr(images: string[], onProgress?: ProgressCallb
     }
     return pages.join('\n\n').trim();
   } finally {
-    await worker.terminate();
+    if (ownWorker) {
+      await ownWorker.terminate().catch(() => {});
+    }
   }
 }
 
@@ -114,7 +151,8 @@ async function recognizeImagesDualChannel(
   images: string[],
   settings: AppSettings,
   onProgress?: ProgressCallback,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sharedTesseract?: SharedTesseractHolder
 ): Promise<{ text: string; method: string }> {
   signal?.throwIfAborted();
   const hasVision = canUseVisionApi(settings);
@@ -145,7 +183,7 @@ async function recognizeImagesDualChannel(
     }
   }
 
-  const text = await runLocalTesseractOcr(images, onProgress, signal);
+  const text = await runLocalTesseractOcr(images, onProgress, signal, sharedTesseract);
   if (!text) {
     throw new Error('未能从图片中识别出清晰文字，建议换一张光线充足的照片，或在设置中配置免费视觉模型（如智谱 GLM-4V-Flash）。');
   }
@@ -166,6 +204,7 @@ async function extractPdfContent(
   ).toString();
 
   const loadingTask = pdfjs.getDocument({ data: new Uint8Array(buffer) });
+  const sharedTesseract: SharedTesseractHolder = {};
   try {
     const pdf = await loadingTask.promise;
     const maxPages = Math.min(pdf.numPages, 50);
@@ -200,7 +239,7 @@ async function extractPdfContent(
             // A blank separator page has no ink and does not require an OCR service.
             if (needsOcr && ctx.getImageData(0, 0, canvas.width, canvas.height).data.some((v) => v < 240)) {
               ocrPagesUsed++;
-              const result = await recognizeImagesDualChannel([image], settings, onProgress, signal);
+              const result = await recognizeImagesDualChannel([image], settings, onProgress, signal, sharedTesseract);
               text = normalizePdfText(result.text.trim()) || text;
               methods.add(result.method);
             }
@@ -224,6 +263,7 @@ async function extractPdfContent(
       method: ['PDF（已读取 ' + maxPages + '/' + pdf.numPages + ' 页）', ...methods].join(' · '),
     };
   } finally {
+    await sharedTesseract.worker?.terminate().catch(() => {});
     await loadingTask.destroy();
   }
 }

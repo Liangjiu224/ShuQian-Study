@@ -19,6 +19,7 @@ export interface LocalTtsPackSpec {
   langSummary: string;
   license: string;
   downloadUrl: string;
+  sha256: string;
   defaultSid: number;
   speakers: Array<{ sid: number; label: string }>;
 }
@@ -53,6 +54,7 @@ export const LOCAL_TTS_PACKS: LocalTtsPackSpec[] = [
     license: 'OpenRAIL-M / MIT 免费开源',
     downloadUrl:
       'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2',
+    sha256: '82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427',
     defaultSid: 1,
     speakers: [
       { sid: 0, label: '温柔女声 F1' },
@@ -74,6 +76,7 @@ export const LOCAL_TTS_PACKS: LocalTtsPackSpec[] = [
     license: 'Apache-2.0 开源',
     downloadUrl:
       'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2',
+    sha256: '259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c',
     defaultSid: 48,
     speakers: [
       { sid: 48, label: '温润女声 (默认 #48)' },
@@ -236,7 +239,83 @@ function findPackRoot(baseDir: string, spec: LocalTtsPackSpec): string | null {
   return null;
 }
 
-function extractTarBz2(archivePath: string, targetDir: string): Promise<void> {
+export function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+  });
+}
+
+export function validateTarArchiveEntries(entries: string[]): { ok: boolean; error?: string } {
+  for (const rawLine of entries) {
+    const line = String(rawLine || '').trim();
+    if (!line) continue;
+
+    // Inspect verbose `tar -tv` mode flags: only regular files ('-') and directories ('d') are allowed
+    const verboseMatch = line.match(/^([-dlhcbps])([rwxstST-]{9,})\s+/);
+    let entryPath = line;
+    if (verboseMatch) {
+      const typeFlag = verboseMatch[1];
+      if (typeFlag !== '-' && typeFlag !== 'd') {
+        return { ok: false, error: `安全拦截：语音包压缩档包含非法链接或特殊文件条目（${typeFlag}）` };
+      }
+      // Split after the first 8 whitespace-separated header fields in verbose output if present
+      const parts = line.split(/\s+/);
+      entryPath = parts.length >= 9 ? parts.slice(8).join(' ') : line;
+    }
+
+    if (entryPath.includes('\0') || /\s->\s/.test(entryPath)) {
+      return { ok: false, error: '安全拦截：语音包压缩档包含链接跳转或非法字符' };
+    }
+    if (entryPath.startsWith('/') || entryPath.startsWith('\\') || /^[a-zA-Z]:/.test(entryPath)) {
+      return { ok: false, error: `安全拦截：压缩包内包含绝对路径条目（${entryPath}）` };
+    }
+    const segments = entryPath.split(/[\\/]+/);
+    if (segments.some((seg) => seg === '..')) {
+      return { ok: false, error: `安全拦截：压缩包内包含路径穿越条目（${entryPath}）` };
+    }
+  }
+  return { ok: true };
+}
+
+function listTarEntries(archivePath: string, verbose: boolean): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const tarBin = process.platform === 'win32' ? 'tar.exe' : 'tar';
+    const flag = verbose ? '-tvjf' : '-tjf';
+    const child = spawn(tarBin, [flag, archivePath], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', (err) => reject(err));
+    child.on('close', (code) => {
+      if (code === 0) resolve(stdout.split(/\r?\n/));
+      else reject(new Error(`校验语音包清单失败 (code ${code})：${stderr.slice(0, 200)}`));
+    });
+  });
+}
+
+async function extractTarBz2(archivePath: string, targetDir: string): Promise<void> {
+  // Inspect archive contents BEFORE extracting anything to disk
+  const [verboseLines, plainLines] = await Promise.all([
+    listTarEntries(archivePath, true),
+    listTarEntries(archivePath, false),
+  ]);
+  const vCheck = validateTarArchiveEntries(verboseLines);
+  if (!vCheck.ok) throw new Error(vCheck.error || '压缩包安全检查未通过');
+  const pCheck = validateTarArchiveEntries(plainLines);
+  if (!pCheck.ok) throw new Error(pCheck.error || '压缩包路径安全检查未通过');
+
   return new Promise((resolve, reject) => {
     fs.mkdirSync(targetDir, { recursive: true });
     const tarBin = process.platform === 'win32' ? 'tar.exe' : 'tar';
@@ -441,7 +520,13 @@ export class LocalTtsManager {
         throw new Error('下载的文件体积异常（可能被网络拦截），建议改用浏览器下载后点击「导入本地包」。');
       }
 
-      this.emitProgress(packId, 92, '下载完成，正在解压神经语音模型...', true);
+      this.emitProgress(packId, 90, '正在校验语音包 SHA-256 完整性...', true);
+      const actualSha = await computeFileSha256(tmpArchive);
+      if (actualSha !== spec.sha256.toLowerCase()) {
+        throw new Error('语音包 SHA-256 校验失败（镜像文件可能损坏或被篡改），已终止安装。');
+      }
+
+      this.emitProgress(packId, 93, '校验通过，正在解压神经语音模型...', true);
       await extractTarBz2(tmpArchive, modelsRoot);
       try { fs.rmSync(tmpArchive, { force: true }); } catch { /* ignore */ }
 
@@ -468,6 +553,9 @@ export class LocalTtsManager {
     const spec = LOCAL_TTS_PACKS.find((p) => p.id === packId);
     if (!spec) return { ok: false, error: '未知的语音包 ID' };
     if (!fs.existsSync(archivePath)) return { ok: false, error: '所选文件不存在' };
+    if (this.activeDownloads.has(packId)) {
+      return { ok: false, error: '该语音包正在下载或导入中，请等待完成或先取消后再导入。' };
+    }
 
     const modelsRoot = this.getModelsRoot();
     this.activeDownloads.set(packId, {
@@ -728,15 +816,51 @@ export class LocalTtsManager {
     return path.join(this.getCacheRoot(), `${hash}.json`);
   }
 
+  private cacheIndex: Map<string, { full: string; mtime: number; size: number }> | null = null;
+  private cacheIndexRoot = '';
+
+  private ensureCacheIndex(root: string): Map<string, { full: string; mtime: number; size: number }> {
+    if (this.cacheIndex && this.cacheIndexRoot === root) {
+      return this.cacheIndex;
+    }
+    const next = new Map<string, { full: string; mtime: number; size: number }>();
+    try {
+      for (const f of fs.readdirSync(root)) {
+        if (!f.endsWith('.json')) continue;
+        const full = path.join(root, f);
+        try {
+          const st = fs.statSync(full);
+          next.set(full, { full, mtime: st.mtimeMs, size: st.size });
+        } catch {
+          // Ignore transient vanished file
+        }
+      }
+    } catch {
+      // Directory may not exist yet
+    }
+    this.cacheIndex = next;
+    this.cacheIndexRoot = root;
+    return next;
+  }
+
   readCache(key: string): { base64: string; mime: string } | null {
     try {
+      const root = this.getCacheRoot();
       const fp = this.cacheFilePath(key);
       if (!fs.existsSync(fp)) return null;
       const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8')) as { base64?: string; mime?: string };
       if (!parsed.base64 || !parsed.mime) return null;
-      // Refresh mtime for LRU
+      // Refresh mtime for LRU in both fs and in-memory index
       const now = new Date();
       fs.utimesSync(fp, now, now);
+      const idx = this.ensureCacheIndex(root);
+      const existing = idx.get(fp);
+      if (existing) {
+        existing.mtime = now.getTime();
+      } else {
+        const size = fs.statSync(fp).size;
+        idx.set(fp, { full: fp, mtime: now.getTime(), size });
+      }
       return { base64: parsed.base64, mime: parsed.mime };
     } catch {
       return null;
@@ -747,18 +871,21 @@ export class LocalTtsManager {
     try {
       const root = this.getCacheRoot();
       const fp = this.cacheFilePath(key);
-      fs.writeFileSync(fp, JSON.stringify({ base64, mime, savedAt: Date.now() }), 'utf-8');
-      // Prune if over 180 cached clips
-      const files = fs
-        .readdirSync(root)
-        .filter((f) => f.endsWith('.json'))
-        .map((f) => {
-          const full = path.join(root, f);
-          return { full, mtime: fs.statSync(full).mtimeMs };
-        })
-        .sort((a, b) => b.mtime - a.mtime);
-      for (const stale of files.slice(180)) {
-        try { fs.rmSync(stale.full, { force: true }); } catch { /* ignore */ }
+      const payload = JSON.stringify({ base64, mime, savedAt: Date.now() });
+      fs.writeFileSync(fp, payload, 'utf-8');
+      const idx = this.ensureCacheIndex(root);
+      idx.set(fp, {
+        full: fp,
+        mtime: Date.now(),
+        size: Buffer.byteLength(payload, 'utf8'),
+      });
+      // Prune in-memory LRU index only when exceeding 180 clips (avoids full-dir readdir/stat per write)
+      if (idx.size > 180) {
+        const sorted = Array.from(idx.values()).sort((a, b) => b.mtime - a.mtime);
+        for (const stale of sorted.slice(180)) {
+          idx.delete(stale.full);
+          try { fs.rmSync(stale.full, { force: true }); } catch { /* ignore */ }
+        }
       }
     } catch {
       // Cache write failure is non-fatal
@@ -768,10 +895,10 @@ export class LocalTtsManager {
   getCacheStats(): { count: number; sizeMB: number } {
     try {
       const root = this.getCacheRoot();
-      const files = fs.readdirSync(root).filter((f) => f.endsWith('.json'));
+      const idx = this.ensureCacheIndex(root);
       let bytes = 0;
-      for (const f of files) bytes += fs.statSync(path.join(root, f)).size;
-      return { count: files.length, sizeMB: Math.round((bytes / (1024 * 1024)) * 10) / 10 };
+      for (const entry of idx.values()) bytes += entry.size;
+      return { count: idx.size, sizeMB: Math.round((bytes / (1024 * 1024)) * 10) / 10 };
     } catch {
       return { count: 0, sizeMB: 0 };
     }
@@ -782,6 +909,9 @@ export class LocalTtsManager {
       const root = this.getCacheRoot();
       for (const f of fs.readdirSync(root)) {
         if (f.endsWith('.json')) fs.rmSync(path.join(root, f), { force: true });
+      }
+      if (this.cacheIndex && this.cacheIndexRoot === root) {
+        this.cacheIndex.clear();
       }
       return { ok: true };
     } catch {

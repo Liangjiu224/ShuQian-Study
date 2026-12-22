@@ -55,3 +55,16 @@ export function pickContinueQuestion(mat: StudyMaterial): QuestionItem | undefin
   const questions = mat.questions || [];
   return questions.find((q) => !isQuestionCompleted(q)) || questions[0];
 }
+
+/**
+ * Returns true once the learner has started any question or explicitly chosen a study mode
+ * for this material, so the MaterialPage switches from dual mode buttons to a single "Continue".
+ */
+export function hasMaterialStartedStudy(mat: StudyMaterial): boolean {
+  if (mat.modeChosen) return true;
+  for (const q of mat.questions || []) {
+    if (q.masteryStatus !== 'not_started') return true;
+    if (Array.isArray(q.turns) && q.turns.length > 0) return true;
+  }
+  return false;
+}
