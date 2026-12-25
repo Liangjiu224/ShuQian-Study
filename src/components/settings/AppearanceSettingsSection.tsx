@@ -8,6 +8,7 @@ import {
   FROSTED_GLASS_PRESETS,
   isPortraitMobileViewport,
   normalizeAppearance,
+  preloadAllPresetWallpapers,
   preloadAndDecodeWallpaper,
   resolveTargetWallpaperUrl,
   runThemeSwitchTransition,
@@ -82,6 +83,10 @@ export const AppearanceSettingsSection: React.FC<AppearanceSettingsSectionProps>
     if (presetToastTimer.current) clearTimeout(presetToastTimer.current);
     presetToastTimer.current = setTimeout(() => setPresetToast(''), 3200);
   };
+
+  useEffect(() => {
+    void preloadAllPresetWallpapers(isPortraitMobileViewport(), 1500);
+  }, []);
 
   const setAppearance = (patch: Partial<AppearanceSettings>) => {
     updateSettings((prev) => ({
@@ -483,6 +488,7 @@ export const AppearanceSettingsSection: React.FC<AppearanceSettingsSectionProps>
               type="button"
               className={`wl-theme-card-4a ${effAppearance.themeId === preset.id ? 'selected' : ''}`}
               title={`${preset.name}（${preset.mode === 'day' ? '日间' : '夜读'}）— ${preset.tagline} · 动效：${preset.fxHint}`}
+              onPointerDown={preheatPreset}
               onPointerEnter={preheatPreset}
               onFocus={preheatPreset}
               onClick={(e) =>

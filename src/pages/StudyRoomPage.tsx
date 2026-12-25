@@ -414,7 +414,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
       if (h.source === 'question' && h.text) quotes.push(h.text);
     }
     const lastAi = [...question.turns].reverse().find((t) => t.role === 'assistant');
-    if (lastAi) {
+    if (lastAi && Array.isArray(lastAi.blocks)) {
       for (const b of lastAi.blocks) {
         if (b.t === 'focus' && b.quote) quotes.push(b.quote);
       }
@@ -562,7 +562,7 @@ export const StudyRoomPage: React.FC<StudyRoomPageProps> = ({
     }
     const latestMastery = [...question.turns]
       .reverse()
-      .flatMap((turn) => turn.blocks)
+      .flatMap((turn) => (Array.isArray(turn.blocks) ? turn.blocks : []))
       .find((b) => b.t === 'mastery_ready');
     const takeaway =
       (latestMastery && latestMastery.t === 'mastery_ready' ? latestMastery.summary : '') ||

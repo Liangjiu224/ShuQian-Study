@@ -1,7 +1,7 @@
 {
   "name": "warmlamp-study",
   "productName": "舒芊",
-  "version": "3.3.2",
+  "version": "3.3.5",
   "description": "面向学生群体的简约治愈风 AI 视觉苏格拉底伴学软件",
   "main": "dist-electron/main.cjs",
   "type": "module",

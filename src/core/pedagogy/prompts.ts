@@ -99,7 +99,7 @@ const SHARED_JSONL_SPEC = `
  */
 export function serializeAssistantHistoryTurn(turn: TeachingTurn): string {
   const lines: string[] = [];
-  for (const b of turn.blocks) {
+  for (const b of Array.isArray(turn.blocks) ? turn.blocks : []) {
     if (b.t === 'focus') {
       lines.push(JSON.stringify({ t: 'focus', quote: b.quote }));
     } else if (b.t === 'text') {

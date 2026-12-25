@@ -757,35 +757,52 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                           setSelectedId(node.id);
                         }}
                       >
-                        <circle
-                          r={node.radius + (selected ? 3.5 : 0)}
-                          fill={fill}
-                          stroke={stroke}
-                          strokeWidth={selected ? 2.8 : node.kind === 'domain' ? 2.1 : 1.65}
-                        />
-                        {node.kind === 'domain' && (
-                          <g transform={`scale(${domainLabelScaleComp.toFixed(3)})`}>
-                            <text
-                              y={-2}
-                              textAnchor="middle"
-                              fontSize={12.5}
-                              fontWeight={700}
-                              fill="var(--ink)"
-                              className="wl-kmap-label"
-                            >
-                              {shortLabel}
-                            </text>
-                            <text
-                              y={14}
-                              textAnchor="middle"
-                              fontSize={10.5}
-                              fontWeight={600}
-                              fill="var(--ink-2)"
-                              className="wl-kmap-label wl-mono-num"
-                            >
-                              {node.mergeCount} 项
-                            </text>
-                          </g>
+                        {node.kind === 'domain' ? (
+                          (() => {
+                            const pillW = Math.max(78, shortLabel.length * 14 + 26);
+                            const pillH = 44;
+                            return (
+                              <g transform={`scale(${domainLabelScaleComp.toFixed(3)})`}>
+                                <rect
+                                  x={-pillW / 2}
+                                  y={-pillH / 2}
+                                  width={pillW}
+                                  height={pillH}
+                                  rx={pillH / 2}
+                                  fill={fill}
+                                  stroke={stroke}
+                                  strokeWidth={selected ? 2.6 : 1.95}
+                                />
+                                <text
+                                  y={-3}
+                                  textAnchor="middle"
+                                  fontSize={12}
+                                  fontWeight={700}
+                                  fill="var(--ink)"
+                                  className="wl-kmap-label"
+                                >
+                                  {shortLabel}
+                                </text>
+                                <text
+                                  y={13}
+                                  textAnchor="middle"
+                                  fontSize={10}
+                                  fontWeight={600}
+                                  fill="var(--ink-2)"
+                                  className="wl-kmap-label wl-mono-num"
+                                >
+                                  {node.mergeCount} 项
+                                </text>
+                              </g>
+                            );
+                          })()
+                        ) : (
+                          <circle
+                            r={node.radius + (selected ? 3.5 : 0)}
+                            fill={fill}
+                            stroke={stroke}
+                            strokeWidth={selected ? 2.8 : 1.65}
+                          />
                         )}
                         {node.kind !== 'domain' && (
                           <text
@@ -834,53 +851,69 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
 
           {activeNode && (
             <div className="wl-kmap-inspector">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                  <span
-                    className="wl-kmap-dom-tag"
-                    style={{
-                      borderColor: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 45%, var(--rule))`,
-                      background: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 14%, var(--sheet))`,
-                      color: 'var(--ink)',
-                    }}
-                  >
+              <div className="wl-kmap-inspector-info">
+                <div className="wl-kmap-inspector-head">
+                  <strong className="wl-kmap-inspector-title">{activeNode.label}</strong>
+                  <div className="wl-kmap-inspector-tags">
                     <span
-                      className="wl-kmap-dom-dot"
-                      style={{ background: `var(--kmap-dom-${activeNode.paletteIndex})` }}
-                    />
-                    <span>{activeNode.domain}</span>
-                  </span>
-                  <span className={`wl-tag ${activeNode.kind === 'model' ? 'ok' : 'accent'}`}>
-                    {activeNode.kind === 'domain'
-                      ? '知识大域'
-                      : activeNode.kind === 'explore'
-                        ? '自由探索'
-                        : '思维模型'}
-                  </span>
-                  <strong style={{ fontSize: '0.96rem' }}>{activeNode.label}</strong>
-                  {activeNode.kind !== 'domain' && activeNode.mergeCount > 1 && (
-                    <span className="wl-mono-badge wl-mono-num">×{activeNode.mergeCount} 同名聚合</span>
-                  )}
+                      className="wl-kmap-dom-tag"
+                      style={{
+                        borderColor: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 45%, var(--rule))`,
+                        background: `color-mix(in srgb, var(--kmap-dom-${activeNode.paletteIndex}) 14%, var(--sheet))`,
+                        color: 'var(--ink)',
+                      }}
+                    >
+                      <span
+                        className="wl-kmap-dom-dot"
+                        style={{ background: `var(--kmap-dom-${activeNode.paletteIndex})` }}
+                      />
+                      <span>{activeNode.domain}</span>
+                    </span>
+                    <span className={`wl-tag ${activeNode.kind === 'model' ? 'ok' : 'accent'}`}>
+                      {activeNode.kind === 'domain'
+                        ? '知识大域'
+                        : activeNode.kind === 'explore'
+                          ? '自由探索'
+                          : '思维模型'}
+                    </span>
+                    {activeNode.kind !== 'domain' && activeNode.mergeCount > 1 && (
+                      <span className="wl-mono-badge wl-mono-num">×{activeNode.mergeCount} 同名聚合</span>
+                    )}
+                  </div>
                 </div>
-                <span style={{ fontSize: '0.82rem', color: 'var(--ink-2)' }}>
+
+                <span className="wl-kmap-inspector-sub">
                   {activeRecord ? activeRecord.subtitle : activeNode.subtitle}
                 </span>
 
                 {activeNode.records.length > 1 && (
                   <div className="wl-kmap-record-pills" role="tablist" aria-label="同主题关联记录">
-                    {activeNode.records.map((rec, idx) => (
-                      <button
-                        key={rec.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={idx === selectedRecordIdx}
-                        className={`wl-kmap-record-pill ${idx === selectedRecordIdx ? 'is-active' : ''}`}
-                        onClick={() => setSelectedRecordIdx(idx)}
-                      >
-                        <span>{rec.nodeKind === 'explore' ? '探索' : '模型'}</span>
-                        {rec.subTag && <span style={{ opacity: 0.78 }}>· {rec.subTag}</span>}
-                      </button>
-                    ))}
+                    {activeNode.records.map((rec, idx) => {
+                      const baseLabel = `${rec.nodeKind === 'explore' ? '探索' : '模型'}${rec.subTag ? ` · ${rec.subTag}` : ''}`;
+                      const duplicateCount = activeNode.records.filter(
+                        (other) =>
+                          `${other.nodeKind === 'explore' ? '探索' : '模型'}${other.subTag ? ` · ${other.subTag}` : ''}` ===
+                          baseLabel
+                      ).length;
+                      return (
+                        <button
+                          key={rec.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={idx === selectedRecordIdx}
+                          className={`wl-kmap-record-pill ${idx === selectedRecordIdx ? 'is-active' : ''}`}
+                          onClick={() => setSelectedRecordIdx(idx)}
+                        >
+                          <span>{rec.nodeKind === 'explore' ? '探索' : '模型'}</span>
+                          {rec.subTag && <span style={{ opacity: 0.78 }}>· {rec.subTag}</span>}
+                          {duplicateCount > 1 && (
+                            <span className="wl-mono-num" style={{ opacity: 0.7 }}>
+                              #{idx + 1}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -900,7 +933,7 @@ export const KnowledgeMapModal: React.FC<KnowledgeMapModalProps> = ({
                 )}
               </div>
 
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <div className="wl-kmap-inspector-actions">
                 {inspectTopicId && (
                   <button
                     type="button"

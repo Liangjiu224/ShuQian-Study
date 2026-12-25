@@ -279,7 +279,7 @@ export const MaterialPage: React.FC<MaterialPageProps> = ({
 
         {/* Compact Title Header + Mode Memory CTA */}
         <header style={{ marginBottom: 18 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+          <div className="wl-material-meta-tags">
             {material.status !== 'error' && <span className="wl-tag accent">{material.subject}</span>}
             {material.extractionMethod && <span className="wl-tag">{material.extractionMethod}</span>}
             <span className="wl-tag ok wl-mono-num">

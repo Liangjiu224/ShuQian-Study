@@ -225,6 +225,7 @@ interface StoreContextValue {
   updateMaterial: (materialId: string, patch: MaterialPatch) => void;
   deleteMaterial: (materialId: string) => void;
   togglePinMaterial: (materialId: string) => void;
+  reorderMaterials: (orderedIds: string[], pinSync?: { id: string; pinned: boolean }) => void;
   updateQuestion: (
     materialId: string,
     questionId: string,
@@ -233,6 +234,7 @@ interface StoreContextValue {
   addMentalModel: (model: MentalModelCard) => void;
   updateMentalModel: (modelId: string, updater: (prev: MentalModelCard) => MentalModelCard) => void;
   deleteMentalModel: (modelId: string) => void;
+  reorderMentalModels: (orderedIds: string[]) => void;
   addExploration: (topic: ExplorationTopic) => void;
   updateExploration: (
     topicId: string,
@@ -240,6 +242,7 @@ interface StoreContextValue {
   ) => void;
   deleteExploration: (topicId: string) => void;
   togglePinExploration: (topicId: string) => void;
+  reorderExplorations: (orderedIds: string[], pinSync?: { id: string; pinned: boolean }) => void;
   addChat: (chat: QuickChatSession) => void;
   updateChat: (chatId: string, updater: (prev: QuickChatSession) => QuickChatSession) => void;
   deleteChat: (chatId: string) => void;
@@ -437,6 +440,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [mutate]
   );
 
+  const reorderMaterials = useCallback(
+    (orderedIds: string[], pinSync?: { id: string; pinned: boolean }) => {
+      mutate((prev) => {
+        const orderIndex = new Map(orderedIds.map((id, idx) => [id, idx]));
+        const now = Date.now();
+        return {
+          ...prev,
+          materials: prev.materials.map((m) => {
+            const idx = orderIndex.get(m.id);
+            const syncPin = pinSync && pinSync.id === m.id;
+            if (idx === undefined && !syncPin) return m;
+            return {
+              ...m,
+              ...(idx !== undefined ? { manualOrder: idx } : {}),
+              ...(syncPin
+                ? {
+                    pinned: pinSync.pinned,
+                    pinnedAt: pinSync.pinned ? m.pinnedAt ?? now : undefined,
+                  }
+                : {}),
+            };
+          }),
+        };
+      });
+    },
+    [mutate]
+  );
+
   const updateQuestion = useCallback(
     (materialId: string, questionId: string, updater: (prev: QuestionItem) => QuestionItem) => {
       mutate((prev) => ({
@@ -480,6 +511,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         mentalModels: prev.mentalModels.filter((m) => m.id !== modelId),
       }));
+    },
+    [mutate]
+  );
+
+  const reorderMentalModels = useCallback(
+    (orderedIds: string[]) => {
+      mutate((prev) => {
+        const orderIndex = new Map(orderedIds.map((id, idx) => [id, idx]));
+        return {
+          ...prev,
+          mentalModels: prev.mentalModels.map((m) => {
+            const idx = orderIndex.get(m.id);
+            return idx !== undefined ? { ...m, manualOrder: idx } : m;
+          }),
+        };
+      });
     },
     [mutate]
   );
@@ -528,6 +575,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         }),
       }));
+    },
+    [mutate]
+  );
+
+  const reorderExplorations = useCallback(
+    (orderedIds: string[], pinSync?: { id: string; pinned: boolean }) => {
+      mutate((prev) => {
+        const orderIndex = new Map(orderedIds.map((id, idx) => [id, idx]));
+        const now = Date.now();
+        return {
+          ...prev,
+          explorations: prev.explorations.map((e) => {
+            const idx = orderIndex.get(e.id);
+            const syncPin = pinSync && pinSync.id === e.id;
+            if (idx === undefined && !syncPin) return e;
+            return {
+              ...e,
+              ...(idx !== undefined ? { manualOrder: idx } : {}),
+              ...(syncPin
+                ? {
+                    pinned: pinSync.pinned,
+                    pinnedAt: pinSync.pinned ? e.pinnedAt ?? now : undefined,
+                  }
+                : {}),
+            };
+          }),
+        };
+      });
     },
     [mutate]
   );
@@ -969,14 +1044,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateMaterial,
         deleteMaterial,
         togglePinMaterial,
+        reorderMaterials,
         updateQuestion,
         addMentalModel,
         updateMentalModel,
         deleteMentalModel,
+        reorderMentalModels,
         addExploration,
         updateExploration,
         deleteExploration,
         togglePinExploration,
+        reorderExplorations,
         addChat,
         updateChat,
         deleteChat,

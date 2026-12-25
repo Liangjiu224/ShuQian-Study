@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
+import { StageTransitionSignal, TransitionStage } from '../components/PageTransitionPane';
 import { AiProviderSettingsSection } from '../components/settings/AiProviderSettingsSection';
 import { AppearanceSettingsSection } from '../components/settings/AppearanceSettingsSection';
 import { DataAndStudySettingsSection } from '../components/settings/DataAndStudySettingsSection';
@@ -13,9 +14,9 @@ import { ExternalLink, Search, Sparkles, X } from '../components/ShuQianIcons';
 import { VoiceStudioSection } from '../components/VoiceStudioSection';
 import { openSafeExternalUrl } from '../core/ai/safe-links';
 import { getDict } from '../core/i18n/translations';
-import { isDesktopElectron } from '../core/platform';
+import { isDesktopElectron, isMobileNative } from '../core/platform';
 import { useStore } from '../core/store/store';
-import { normalizeAppearance } from '../core/theme/themes';
+import { computePageTransitionTiming, normalizeAppearance } from '../core/theme/themes';
 import { SettingsSectionId } from '../core/types';
 import {
   checkGithubReleaseUpdate,
@@ -37,15 +38,29 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
   const allowMotion = effAppearance.ambientMotion !== false && !reducedMotion;
 
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialTab);
+  const [sectionDir, setSectionDir] = useState<1 | -1>(1);
+  const [sectionSwitchNonce, setSectionSwitchNonce] = useState(0);
+  const prevSectionRef = useRef<SettingsSectionId>(initialTab);
+  const settingsSignalRef = useRef<StageTransitionSignal>({ dir: 'forward', kind: 'tab' });
   const [searchQuery, setSearchQuery] = useState('');
   const [appVersion, setAppVersion] = useState<string>(() => getAppVersion());
   const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(() => getCachedReleaseUpdate());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatusMsg, setUpdateStatusMsg] = useState('');
-  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  const selectSection = (nextSec: SettingsSectionId) => {
+    const prevIdx = SETTINGS_SECTIONS.findIndex((s) => s.id === prevSectionRef.current);
+    const nextIdx = SETTINGS_SECTIONS.findIndex((s) => s.id === nextSec);
+    if (prevIdx !== -1 && nextIdx !== -1 && nextIdx !== prevIdx) {
+      setSectionDir(nextIdx > prevIdx ? 1 : -1);
+      setSectionSwitchNonce((n) => n + 1);
+    }
+    prevSectionRef.current = nextSec;
+    setActiveSection(nextSec);
+  };
 
   useEffect(() => {
-    setActiveSection(initialTab);
+    selectSection(initialTab);
   }, [initialTab]);
 
   useEffect(() => {
@@ -99,7 +114,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
 
   const handleSearchChange = (nextQuery: string) => {
     setSearchQuery(nextQuery);
-    setActiveSection((prev) => resolveSectionOnSearch(prev, nextQuery));
+    selectSection(resolveSectionOnSearch(activeSection, nextQuery));
   };
 
   const activeMeta =
@@ -203,7 +218,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
                   className={`wl-settings-mobile-pill ${isActive ? 'active' : ''} ${dimmed ? 'is-dimmed' : ''}`}
-                  onClick={() => setActiveSection(sec.id)}
+                  onClick={() => selectSection(sec.id)}
                 >
                   {isActive && (
                     <motion.span
@@ -274,7 +289,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
                       type="button"
                       aria-current={isActive ? 'page' : undefined}
                       className={`wl-settings-nav-btn ${isActive ? 'active' : ''} ${dimmed ? 'is-dimmed' : ''}`}
-                      onClick={() => setActiveSection(sec.id)}
+                      onClick={() => selectSection(sec.id)}
                     >
                       {isActive && (
                         <motion.span
@@ -330,7 +345,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
                             key={item.id}
                             type="button"
                             className={`wl-check-pill ${isCur ? 'wl-btn-soft' : ''}`}
-                            onClick={() => setActiveSection(item.section)}
+                            onClick={() => selectSection(item.section)}
                           >
                             <span>{item.title}</span>
                             {sec && (
@@ -358,29 +373,33 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsSectionId }> = ({
               </div>
             )}
 
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={activeSection}
-                ref={panelRef}
-                className="wl-settings-panel-motion"
-                initial={allowMotion ? { opacity: 0, y: 6 } : false}
-                animate={{ opacity: 1, y: 0 }}
-                exit={allowMotion ? { opacity: 0, y: -4 } : undefined}
-                transition={
-                  allowMotion
-                    ? { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
-                    : { duration: 0 }
-                }
-                onAnimationComplete={() => {
-                  if (panelRef.current) {
-                    panelRef.current.style.transform = 'none';
-                    panelRef.current.style.willChange = 'auto';
-                  }
-                }}
-              >
-                {renderSectionBody()}
-              </motion.div>
-            </AnimatePresence>
+            {(() => {
+              const isMobile =
+                isMobileNative() ||
+                (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 760px)').matches));
+              const timing = computePageTransitionTiming(effAppearance.transitionMs, allowMotion, isMobile);
+              const dir = isMobile
+                ? (sectionDir > 0 ? 'forward' : 'backward')
+                : (sectionDir > 0 ? 'down' : 'up');
+              settingsSignalRef.current = { dir, kind: 'tab' };
+              return (
+                <TransitionStage
+                  stageKey={activeSection}
+                  mode="wait"
+                  className="wl-settings-panel-motion"
+                  dir={dir}
+                  kind="tab"
+                  latestSignalRef={settingsSignalRef}
+                  animated={allowMotion && sectionSwitchNonce > 0}
+                  exitAnimated={allowMotion}
+                  enterMs={Math.min(260, Math.round(timing.enterSec * 1000))}
+                  exitMs={Math.min(140, Math.round(timing.exitSec * 1000))}
+                  travelPx={isMobile ? 24 : 14}
+                >
+                  {renderSectionBody()}
+                </TransitionStage>
+              );
+            })()}
           </section>
         </div>
       </div>

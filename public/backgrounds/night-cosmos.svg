@@ -38,9 +38,6 @@
       <stop offset="0%" stop-color="#1B2746" stop-opacity="0.72" />
       <stop offset="100%" stop-color="#0D1324" stop-opacity="0.95" />
     </linearGradient>
-    <filter id="softBlur" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="24" />
-    </filter>
     <filter id="glowTiny" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="1.4" result="b" />
       <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
@@ -51,12 +48,12 @@
   <rect width="1920" height="1080" fill="url(#skyBase)" />
   <rect width="1920" height="1080" fill="url(#centerSoft)" />
 
-  <!-- Dreamy soft atmospheric nebula washes framing perimeter -->
-  <ellipse cx="1640" cy="240" rx="460" ry="340" fill="url(#nebulaGold)" filter="url(#softBlur)" />
-  <ellipse cx="1740" cy="680" rx="420" ry="360" fill="url(#nebulaA)" filter="url(#softBlur)" />
-  <ellipse cx="220" cy="220" rx="400" ry="300" fill="url(#nebulaViolet)" filter="url(#softBlur)" />
-  <ellipse cx="260" cy="880" rx="460" ry="320" fill="url(#nebulaA)" filter="url(#softBlur)" />
-  <ellipse cx="1050" cy="1040" rx="580" ry="200" fill="url(#nebulaViolet)" filter="url(#softBlur)" />
+  <!-- Dreamy soft atmospheric nebula washes framing perimeter (radial gradients already feather to opacity=0) -->
+  <ellipse cx="1640" cy="240" rx="500" ry="370" fill="url(#nebulaGold)" />
+  <ellipse cx="1740" cy="680" rx="460" ry="390" fill="url(#nebulaA)" />
+  <ellipse cx="220" cy="220" rx="440" ry="330" fill="url(#nebulaViolet)" />
+  <ellipse cx="260" cy="880" rx="500" ry="350" fill="url(#nebulaA)" />
+  <ellipse cx="1050" cy="1040" rx="620" ry="230" fill="url(#nebulaViolet)" />
 
   <!-- Upper-Right Celestial Astrolabe Arcs & Crescent Moon -->
   <g stroke="#9FBCEB" stroke-linecap="round" opacity="0.82">

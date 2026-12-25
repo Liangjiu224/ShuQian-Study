@@ -36,12 +36,12 @@
 
 ## 下载与安装
 
-普通用户无需配置开发环境，直接从 [**Releases 页面**](https://github.com/Liangjiu224/ShuQian-Study/releases/latest) 下载当前 **v3.3.2** 安装包即可使用：
+普通用户无需配置开发环境，直接从 [**Releases 页面**](https://github.com/Liangjiu224/ShuQian-Study/releases/latest) 下载当前 **v3.3.5** 安装包即可使用：
 
 | 平台 | 安装包文件 | 说明 | 直达下载 |
 | :--- | :--- | :--- | :--- |
-| **Windows 桌面版** | `ShuQian-Setup-3.3.2.exe` | 原生 WPF 单文件安装程序，支持自选路径与标准卸载 | [下载 Windows 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.2/ShuQian-Setup-3.3.2.exe) |
-| **Android 手机版** | `ShuQian-3.3.2-android.apk` | 正式签名 APK，适配竖屏手势、拍照单题裁剪与局域网 Wi-Fi 扫码同步 | [下载 Android 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.2/ShuQian-3.3.2-android.apk) |
+| **Windows 桌面版** | `ShuQian-Setup-3.3.5.exe` | 原生 WPF 单文件安装程序，支持自选路径与标准卸载 | [下载 Windows 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.5/ShuQian-Setup-3.3.5.exe) |
+| **Android 手机版** | `ShuQian-3.3.5-android.apk` | 正式签名 APK，适配竖屏手势、拍照单题裁剪与局域网 Wi-Fi 扫码同步 | [下载 Android 版](https://github.com/Liangjiu224/ShuQian-Study/releases/download/v3.3.5/ShuQian-3.3.5-android.apk) |
 
 > [!TIP]
 > **隐私与模型密钥说明**：软件本身不包含任何内置 API 密钥。首次打开后，在「设置 → AI 与语音」填入你自己的 API Key 即可（兼容 DeepSeek、智谱清言免费模型 `glm-4-flash`、硅基流动、魔搭、Gemini、OpenRouter 以及本地 Ollama）。桌面端采用操作系统级 `safeStorage` 加密存储本地密钥，所有学习记录仅保存在本地设备中，导出跨设备备份时也会自动剥离密钥。

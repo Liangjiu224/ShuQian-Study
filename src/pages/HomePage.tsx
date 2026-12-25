@@ -17,12 +17,17 @@ import {
 import { ApiQuickStartCard } from '../components/ApiQuickStartCard';
 import { DailyReviewModal } from '../components/DailyReviewModal';
 import { MathInline } from '../components/RichBlock';
+import { useLongPressCardSort } from '../components/useLongPressCardSort';
 import { WeaknessBookModal } from '../components/WeaknessBookModal';
 import { getDict } from '../core/i18n/translations';
 import { buildDailyReviewQueue } from '../core/pedagogy/mastery';
 import { computeMaterialProgress } from '../core/pedagogy/progress';
 import { collectWeaknessBundle } from '../core/pedagogy/weakness';
-import { sortTasksByPinnedAndRecent } from '../core/pedagogy/scroll-policy';
+import {
+  mergeReorderedSubsetIds,
+  sortMentalModels,
+  sortTasksByPinnedAndRecent,
+} from '../core/pedagogy/scroll-policy';
 import { useStore } from '../core/store/store';
 import { normalizeAppearance } from '../core/theme/themes';
 import { StudyMaterial } from '../core/types';
@@ -44,11 +49,46 @@ export const HomePage: React.FC<HomePageProps> = ({
   onOpenModels,
   onOpenSettings,
 }) => {
-  const { db, deleteMaterial, togglePinMaterial } = useStore();
+  const {
+    db,
+    deleteMaterial,
+    togglePinMaterial,
+    reorderMaterials,
+    reorderExplorations,
+    reorderMentalModels,
+  } = useStore();
   const effAppearance = normalizeAppearance(db.settings.appearance);
   const isClean4A = effAppearance.uiLayoutStyle === 'clean4a';
-  const sortedMaterials = sortTasksByPinnedAndRecent(db.materials);
-  const sortedExplorations = sortTasksByPinnedAndRecent(db.explorations);
+  const sortedMaterials = useMemo(() => sortTasksByPinnedAndRecent(db.materials), [db.materials]);
+  const sortedExplorations = useMemo(() => sortTasksByPinnedAndRecent(db.explorations), [db.explorations]);
+  const sortedModels = useMemo(() => sortMentalModels(db.mentalModels), [db.mentalModels]);
+  const previewLimit = isClean4A ? (effAppearance.contentWidth === 'standard' ? 2 : 3) : 3;
+  const previewExplorations = useMemo(
+    () => sortedExplorations.slice(0, previewLimit),
+    [sortedExplorations, previewLimit]
+  );
+  const previewModels = useMemo(
+    () => sortedModels.slice(0, previewLimit),
+    [sortedModels, previewLimit]
+  );
+
+  const materialSort = useLongPressCardSort({
+    items: sortedMaterials,
+    onCommitOrder: (orderedIds, pinSync) => reorderMaterials(orderedIds, pinSync),
+  });
+  const explorationPreviewSort = useLongPressCardSort({
+    items: previewExplorations,
+    onCommitOrder: (orderedIds, pinSync) =>
+      reorderExplorations(
+        mergeReorderedSubsetIds(sortedExplorations.map((e) => e.id), orderedIds),
+        pinSync
+      ),
+  });
+  const modelPreviewSort = useLongPressCardSort({
+    items: previewModels,
+    onCommitOrder: (orderedIds) =>
+      reorderMentalModels(mergeReorderedSubsetIds(sortedModels.map((m) => m.id), orderedIds)),
+  });
   const t = getDict(effAppearance.language);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [weaknessOpen, setWeaknessOpen] = useState(false);
@@ -139,7 +179,6 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const gridClass = isClean4A ? 'wl-material-grid wl-grid-4a-2col' : 'wl-material-grid';
   const cardClass = isClean4A ? 'wl-material-card wl-card-4a' : 'wl-material-card';
-  const previewLimit = isClean4A ? (effAppearance.contentWidth === 'standard' ? 2 : 3) : 3;
 
   const renderMaterialCard = (mat: StudyMaterial) => {
     const busy = mat.status === 'queued' || mat.status === 'extracting' || mat.status === 'analyzing';
@@ -156,9 +195,11 @@ export const HomePage: React.FC<HomePageProps> = ({
           ? mat.assessment?.summary || mat.fileName
           : mat.assessment?.summary?.slice(0, 76) || mat.fileName;
 
+    const dragProps = materialSort.getCardProps(mat.id);
     return (
       <article
         key={mat.id}
+        {...dragProps}
         className={cardClass}
         onClick={() => {
           if (!busy) onOpenMaterial(mat.id);
@@ -294,9 +335,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           </button>
         </div>
         <div className={gridClass}>
-          {sortedExplorations.slice(0, previewLimit).map((topic) => (
+          {explorationPreviewSort.displayItems.map((topic) => (
             <article
               key={topic.id}
+              {...explorationPreviewSort.getCardProps(topic.id)}
               className={cardClass}
               style={isClean4A ? undefined : { padding: '18px 20px' }}
               onClick={() => onOpenExplore(topic.id)}
@@ -341,9 +383,10 @@ export const HomePage: React.FC<HomePageProps> = ({
           </button>
         </div>
         <div className={gridClass}>
-          {db.mentalModels.slice(0, previewLimit).map((model) => (
+          {modelPreviewSort.displayItems.map((model) => (
             <div
               key={model.id}
+              {...modelPreviewSort.getCardProps(model.id)}
               className={cardClass}
               style={isClean4A ? undefined : { padding: 16 }}
               onClick={() => onOpenModels('models')}
@@ -492,7 +535,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         ) : (
           <div className={gridClass}>
-            {sortedMaterials.map(renderMaterialCard)}
+            {materialSort.displayItems.map(renderMaterialCard)}
           </div>
         )}
 

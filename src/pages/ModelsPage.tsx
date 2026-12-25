@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { StageTransitionSignal, TransitionStage } from '../components/PageTransitionPane';
 import { SpringPillBg } from '../components/SpringPillBg';
+import { useLongPressCardSort } from '../components/useLongPressCardSort';
 import {
   ArrowUpRight,
   BookOpen,
@@ -26,9 +28,11 @@ import {
   formatRelativeReview,
   isDueForReview,
 } from '../core/pedagogy/mastery';
+import { mergeReorderedSubsetIds, sortMentalModels } from '../core/pedagogy/scroll-policy';
 import { inferStudyContextLang, isForeignLanguageStudy } from '../core/speech/tts';
 import { triggerFileDownload } from '../core/store/backup';
 import { useStore } from '../core/store/store';
+import { computePageTransitionTiming, normalizeAppearance } from '../core/theme/themes';
 import { MentalModelCard, TeachingBlock } from '../core/types';
 
 export interface ModelsPageProps {
@@ -48,9 +52,31 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   onOpenExplore,
   onOpenSettings,
 }) => {
-  const { db, updateMentalModel, deleteMentalModel } = useStore();
-  const t = getDict(db.settings.appearance.language);
+  const { db, updateMentalModel, deleteMentalModel, reorderMentalModels } = useStore();
+  const effAppearance = normalizeAppearance(db.settings.appearance);
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const allowMotion = effAppearance.ambientMotion !== false && !reducedMotion;
+  const modelsTiming = computePageTransitionTiming(effAppearance.transitionMs, allowMotion, false);
+  const t = getDict(effAppearance.language);
   const [section, setSection] = useState<'models' | 'memory'>(initialTab);
+  const [sectionSwitchNonce, setSectionSwitchNonce] = useState(0);
+  const prevSectionTabRef = useRef(section);
+  useEffect(() => {
+    if (prevSectionTabRef.current !== section) {
+      prevSectionTabRef.current = section;
+      setSectionSwitchNonce((n) => n + 1);
+    }
+  }, [section]);
+  const sectionSignalRef = useRef<StageTransitionSignal>({
+    dir: initialTab === 'memory' ? 'forward' : 'backward',
+    kind: 'tab',
+  });
+  sectionSignalRef.current = {
+    dir: section === 'memory' ? 'forward' : 'backward',
+    kind: 'tab',
+  };
   const [filter, setFilter] = useState<ModelCategoryFilter>(initialFilter || 'all');
   const [query, setQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -75,7 +101,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   }, [initialFilter]);
 
   const sorted = useMemo(
-    () => [...db.mentalModels].sort((a, b) => b.createdAt - a.createdAt),
+    () => sortMentalModels(db.mentalModels),
     [db.mentalModels]
   );
 
@@ -156,6 +182,12 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     return '思维图解';
   };
 
+  const modelsSort = useLongPressCardSort({
+    items: visibleModels,
+    onCommitOrder: (orderedVisibleIds) =>
+      reorderMentalModels(mergeReorderedSubsetIds(sorted.map((m) => m.id), orderedVisibleIds)),
+  });
+
   const canJumpQuestion = (m: MentalModelCard) =>
     Boolean(
       onOpenQuestion &&
@@ -229,6 +261,19 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
           </div>
         </div>
 
+        <TransitionStage
+          stageKey={section}
+          mode="wait"
+          className="wl-inline-stage-pane"
+          dir={section === 'memory' ? 'forward' : 'backward'}
+          kind="tab"
+          latestSignalRef={sectionSignalRef}
+          animated={allowMotion && sectionSwitchNonce > 0}
+          exitAnimated={allowMotion}
+          enterMs={Math.min(260, Math.round(modelsTiming.enterSec * 1000))}
+          exitMs={Math.min(140, Math.round(modelsTiming.exitSec * 1000))}
+          travelPx={22}
+        >
         {section === 'memory' ? (
           <MemoryStudioSection
             embedded
@@ -301,8 +346,8 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
             这个分类下暂时还没有收藏。在书桌讲题页点击「收藏本题」、在自由探索侧栏点击阶段旁的「收藏阶段」，或点击图解卡片上的「收进思维模型」即可收录到这里。
           </div>
         ) : (
-          <div className="wl-models-grid">
-            {visibleModels.map((model) => {
+          <div key={filter} className="wl-models-grid wl-filter-fade">
+            {modelsSort.displayItems.map((model) => {
               const block = toViewBlock(model);
               const jumpQ = canJumpQuestion(model);
               const jumpEx = canJumpExplore(model);
@@ -322,6 +367,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
               return (
                 <section
                   key={model.id}
+                  {...modelsSort.getCardProps(model.id)}
                   className="wl-card wl-model-card"
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
@@ -612,6 +658,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         )}
         </>
         )}
+        </TransitionStage>
       </div>
 
       <DailyReviewModal

@@ -3,6 +3,11 @@ import { MotionConfig } from 'motion/react';
 import { BackgroundPattern } from './components/BackgroundPattern';
 import { ConceptCardModal } from './components/ConceptCardModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
+import {
+  StageTransitionKind,
+  StageTransitionSignal,
+  TransitionStage,
+} from './components/PageTransitionPane';
 import { MobileBottomNav, NavTab, RouteDirection, TitleBar } from './components/TitleBar';
 import { UploadModal } from './components/UploadModal';
 import { openSafeExternalUrl, sanitizeExternalHref } from './core/ai/safe-links';
@@ -14,7 +19,12 @@ import { speechController } from './core/speech/tts';
 import { parseDatabaseBackup } from './core/store/backup';
 import { getLanSyncHostOptions, publishLanSyncHostMerged } from './core/store/lan-sync-state';
 import { StoreProvider, useStore } from './core/store/store';
-import { isAppearanceDark, normalizeAppearance, resolveAppearanceVars } from './core/theme/themes';
+import {
+  computePageTransitionTiming,
+  isAppearanceDark,
+  normalizeAppearance,
+  resolveAppearanceVars,
+} from './core/theme/themes';
 import { checkGithubReleaseUpdate } from './core/update-check';
 import { SettingsSectionId, StudyMaterial } from './core/types';
 import { ChatPage } from './pages/ChatPage';
@@ -46,13 +56,28 @@ function routeOrder(r: RouteState): number {
   }
 }
 
+function routeDepth(r: RouteState): number {
+  switch (r.view) {
+    case 'study': return 2;
+    case 'material': return 1;
+    case 'explore': return r.topicId ? 1 : 0;
+    default: return 0;
+  }
+}
+
 const WarmLampInner: React.FC = () => {
   const { db, loaded, addMaterial, updateMaterial, importBackupData } = useStore();
   const [route, setRouteState] = useState<RouteState>({ view: 'home' });
-  const [transitionInfo, setTransitionInfo] = useState<{ nonce: number; dir: RouteDirection }>({
+  const [transitionInfo, setTransitionInfo] = useState<{
+    nonce: number;
+    dir: RouteDirection;
+    kind: StageTransitionKind;
+  }>({
     nonce: 0,
     dir: 'fade',
+    kind: 'tab',
   });
+  const latestRouteSignalRef = useRef<StageTransitionSignal>({ dir: 'fade', kind: 'tab' });
   const [uploadOpen, setUploadOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [conceptModalOpen, setConceptModalOpen] = useState(false);
@@ -163,23 +188,30 @@ const WarmLampInner: React.FC = () => {
     };
   }, []);
 
-  // Sync native mobile status bar theme & Android hardware back navigation
+  // Sync native mobile status bar theme (deduplicated & rAF-deferred so DecorView never fights WebView theme frames)
+  const lastStatusBarSigRef = useRef('');
   useEffect(() => {
     if (!isMobileNative()) return;
-    let alive = true;
     const eff = normalizeAppearance(db.settings.appearance);
     const dark = isAppearanceDark(eff);
     const palette = resolveAppearanceVars(eff);
+    const sig = `${dark ? '1' : '0'}|${palette.paper}`;
+    if (lastStatusBarSigRef.current === sig) return;
+    lastStatusBarSigRef.current = sig;
 
-    import('@capacitor/status-bar')
-      .then(({ StatusBar, Style }) => {
-        if (!alive) return;
-        StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => {});
-        StatusBar.setBackgroundColor({ color: palette.paper }).catch(() => {});
-      })
-      .catch(() => {});
+    let alive = true;
+    const raf = window.requestAnimationFrame(() => {
+      import('@capacitor/status-bar')
+        .then(({ StatusBar, Style }) => {
+          if (!alive) return;
+          StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => {});
+          StatusBar.setBackgroundColor({ color: palette.paper }).catch(() => {});
+        })
+        .catch(() => {});
+    });
     return () => {
       alive = false;
+      window.cancelAnimationFrame(raf);
     };
   }, [db.settings.appearance]);
 
@@ -268,15 +300,41 @@ const WarmLampInner: React.FC = () => {
     };
   }, []);
 
+  const materialsRef = useRef(db.materials);
+  materialsRef.current = db.materials;
+
   const setRoute = (next: RouteState) => {
     speechController.stop();
     const prev = routeRef.current;
-    const prevOrder = routeOrder(prev);
-    const nextOrder = routeOrder(next);
-    const dir: RouteDirection =
-      nextOrder > prevOrder ? 'forward' : nextOrder < prevOrder ? 'backward' : 'fade';
+    let dir: RouteDirection = 'fade';
+    let kind: StageTransitionKind = 'tab';
+
+    if (prev.view === 'study' && next.view === 'study' && prev.materialId === next.materialId) {
+      const mat = materialsRef.current.find((m) => m.id === next.materialId);
+      const prevIdx = mat?.questions.findIndex((q) => q.id === prev.questionId) ?? -1;
+      const nextIdx = mat?.questions.findIndex((q) => q.id === next.questionId) ?? -1;
+      dir = nextIdx > prevIdx ? 'forward' : nextIdx < prevIdx ? 'backward' : 'fade';
+      kind = 'tab';
+    } else {
+      const prevDepth = routeDepth(prev);
+      const nextDepth = routeDepth(next);
+      const prevOrder = routeOrder(prev);
+      const nextOrder = routeOrder(next);
+      if (nextDepth > prevDepth) {
+        kind = 'drill-in';
+        dir = 'forward';
+      } else if (nextDepth < prevDepth && Math.abs(nextOrder - prevOrder) < 1) {
+        kind = 'drill-out';
+        dir = 'backward';
+      } else {
+        kind = 'tab';
+        dir = nextOrder > prevOrder ? 'forward' : nextOrder < prevOrder ? 'backward' : 'fade';
+      }
+    }
+
+    latestRouteSignalRef.current = { dir, kind };
     setRouteState(next);
-    setTransitionInfo((t) => ({ nonce: t.nonce + 1, dir }));
+    setTransitionInfo((t) => ({ nonce: t.nonce + 1, dir, kind }));
   };
 
   const analyzing = useRef(new Set<string>());
@@ -519,7 +577,16 @@ const WarmLampInner: React.FC = () => {
     (route.view === 'explore' && exploreInRoom);
 
   const effAppearance = normalizeAppearance(db.settings.appearance);
-  const ambientOn = effAppearance.ambientMotion !== false;
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const ambientOn = effAppearance.ambientMotion !== false && !reducedMotion;
+  const isMobileViewport =
+    isMobileNative() ||
+    (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 760px)').matches));
+  const pageTiming = computePageTransitionTiming(effAppearance.transitionMs, ambientOn, isMobileViewport);
+  const routeEnterMs = Math.round(pageTiming.enterSec * 1000);
+  const routeExitMs = Math.round(pageTiming.exitSec * 1000);
 
   return (
     <div className="wl-app" data-mobile-immersive={mobileImmersive ? '1' : '0'}>
@@ -533,21 +600,29 @@ const WarmLampInner: React.FC = () => {
         transitionDir={transitionInfo.dir}
       />
       <div className="wl-main-viewport">
-        {transitionInfo.nonce > 0 && (
+        {ambientOn && transitionInfo.nonce > 0 && (
           <div
             key={`sweep-${transitionInfo.nonce}`}
             className={`wl-page-sweep dir-${transitionInfo.dir}`}
             aria-hidden="true"
           />
         )}
-        <div
-          key={routeKey}
-          className="wl-view-enter"
-          data-dir={transitionInfo.dir}
-          data-route-anim={ambientOn && transitionInfo.nonce > 0 ? '1' : '0'}
-        >
-          {loaded ? renderViewport() : null}
-        </div>
+        {loaded && (
+          <TransitionStage
+            stageKey={routeKey}
+            className="wl-view-enter"
+            dir={transitionInfo.dir}
+            kind={transitionInfo.kind}
+            latestSignalRef={latestRouteSignalRef}
+            animated={ambientOn && transitionInfo.nonce > 0}
+            exitAnimated={ambientOn}
+            enterMs={routeEnterMs}
+            exitMs={routeExitMs}
+            travelPx={pageTiming.distancePx}
+          >
+            {renderViewport()}
+          </TransitionStage>
+        )}
       </div>
       <MobileBottomNav activeTab={activeNavTab} onNavigate={handleNavigateTab} />
       <UploadModal

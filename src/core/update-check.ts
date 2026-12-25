@@ -23,7 +23,7 @@ export function getAppVersion(): string {
   } catch {
     // Running outside Vite define (e.g. Node tests)
   }
-  return '3.3.2';
+  return '3.3.5';
 }
 
 export interface ReleaseUpdateInfo {

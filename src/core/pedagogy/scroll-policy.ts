@@ -72,18 +72,31 @@ export function resolveEffectiveTeachingDepth(
 export interface SortableStudyItem {
   pinned?: boolean;
   pinnedAt?: number;
+  manualOrder?: number;
   updatedAt?: number;
   createdAt?: number;
 }
 
 /**
- * Sorts Desk materials or Exploration topics with pinned items on top,
- * ordered by most recent chat/update timestamp descending.
+ * Sorts Desk materials or Exploration topics with pinned items on top.
+ * Within the same pinned/unpinned group, user drag-reordered items (`manualOrder`)
+ * preserve their exact custom order, while newly created items without `manualOrder`
+ * appear ahead of older manually-ordered cards and fall back to recency descending.
  */
 export function sortTasksByPinnedAndRecent<T extends SortableStudyItem>(items: T[]): T[] {
   return [...items].sort((a, b) => {
     const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
     if (pinDiff !== 0) return pinDiff;
+
+    const aHasOrder = typeof a.manualOrder === 'number' && Number.isFinite(a.manualOrder);
+    const bHasOrder = typeof b.manualOrder === 'number' && Number.isFinite(b.manualOrder);
+    if (aHasOrder && bHasOrder) {
+      if (a.manualOrder !== b.manualOrder) return (a.manualOrder as number) - (b.manualOrder as number);
+    } else if (aHasOrder !== bHasOrder) {
+      // Freshly created items (no manualOrder yet) surface at the head of their group
+      return aHasOrder ? 1 : -1;
+    }
+
     if (a.pinned && b.pinned) {
       const aPinTime = a.pinnedAt ?? a.updatedAt ?? a.createdAt ?? 0;
       const bPinTime = b.pinnedAt ?? b.updatedAt ?? b.createdAt ?? 0;
@@ -92,5 +105,37 @@ export function sortTasksByPinnedAndRecent<T extends SortableStudyItem>(items: T
     const aRecent = a.updatedAt ?? a.createdAt ?? 0;
     const bRecent = b.updatedAt ?? b.createdAt ?? 0;
     return bRecent - aRecent;
+  });
+}
+
+/**
+ * Sorts Mental Model cards honoring custom drag order (`manualOrder`) first,
+ * with newly collected models appearing cleanly at the head and falling back to createdAt descending.
+ */
+export function sortMentalModels<T extends { createdAt: number; manualOrder?: number }>(items: T[]): T[] {
+  return [...items].sort((a, b) => {
+    const aHasOrder = typeof a.manualOrder === 'number' && Number.isFinite(a.manualOrder);
+    const bHasOrder = typeof b.manualOrder === 'number' && Number.isFinite(b.manualOrder);
+    if (aHasOrder && bHasOrder) {
+      if (a.manualOrder !== b.manualOrder) return (a.manualOrder as number) - (b.manualOrder as number);
+    } else if (aHasOrder !== bHasOrder) {
+      return aHasOrder ? 1 : -1;
+    }
+    return b.createdAt - a.createdAt;
+  });
+}
+
+/**
+ * Merges a reordered visible subset (e.g. top preview slice on HomePage or a filtered Models tab)
+ * back into the full ID sequence by filling only the subset's original slot positions.
+ */
+export function mergeReorderedSubsetIds(fullOrderedIds: string[], reorderedVisibleIds: string[]): string[] {
+  if (reorderedVisibleIds.length === 0) return [...fullOrderedIds];
+  const visibleSet = new Set(reorderedVisibleIds);
+  let cursor = 0;
+  return fullOrderedIds.map((id) => {
+    if (!visibleSet.has(id)) return id;
+    const nextId = reorderedVisibleIds[cursor++];
+    return nextId ?? id;
   });
 }

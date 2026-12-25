@@ -58,7 +58,7 @@ function formatTurnsToMarkdown(turns: TeachingTurn[]): string {
     }
 
     const parts: string[] = [];
-    for (const block of turn.blocks) {
+    for (const block of Array.isArray(turn.blocks) ? turn.blocks : []) {
       if (block.t === 'focus') {
         parts.push(formatBlockquote('**定位条件**：', block.quote));
       } else if (block.t === 'text') {
@@ -116,7 +116,7 @@ function formatTurnsToMarkdown(turns: TeachingTurn[]): string {
 export function extractTurnPlainText(turn: TeachingTurn): string {
   if (turn.role === 'user') return (turn.userText || '').trim();
   const chunks: string[] = [];
-  for (const b of turn.blocks) {
+  for (const b of Array.isArray(turn.blocks) ? turn.blocks : []) {
     if (b.t === 'text') chunks.push(formatRichProse(b.md).replace(/\*\*/g, ''));
     else if (b.t === 'focus') chunks.push(`定位：${b.quote}`);
     else if (b.t === 'view' && (b.kind === 'draw' || b.kind === 'steps')) {

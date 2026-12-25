@@ -21,7 +21,7 @@ function collectTurnText(turns: TeachingTurn[]): string {
   const parts: string[] = [];
   for (const turn of turns) {
     if (turn.userText) parts.push(turn.userText);
-    for (const b of turn.blocks) {
+    for (const b of Array.isArray(turn.blocks) ? turn.blocks : []) {
       if (b.t === 'text') parts.push(b.md);
       else if (b.t === 'view' && (b.kind === 'draw' || b.kind === 'steps')) parts.push(`${b.title} ${b.alt}`);
       else if (b.t === 'view' && b.kind === 'formula') parts.push(`${b.tex} ${b.read}`);

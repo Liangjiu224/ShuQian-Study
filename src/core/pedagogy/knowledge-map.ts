@@ -578,12 +578,16 @@ export function buildGlobalKnowledgeGraph(
   for (const m of mentalModels) {
     const override = assignments[`mod:${m.id}`];
     const { domain, subTag } = resolveCanonicalDomain(m.subject, m.title, override);
-    const cleanSummary = (m.summary || '').slice(0, 44);
+    const cleanSummary = (m.summary || '').trim().slice(0, 44);
+    const modelSubtitle =
+      subTag && cleanSummary && !cleanSummary.includes(subTag)
+        ? `${subTag} · ${cleanSummary}`
+        : cleanSummary || subTag;
     pushRecord(domain, {
       id: `mod_${m.id}`,
       nodeKind: 'model',
       title: m.title,
-      subtitle: subTag && !cleanSummary.includes(subTag) ? `${subTag} · ${cleanSummary}` : cleanSummary,
+      subtitle: modelSubtitle,
       subTag,
       modelId: m.id,
       exploreTopicId: m.sourceExploreTopicId,

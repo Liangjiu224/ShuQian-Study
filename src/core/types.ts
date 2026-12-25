@@ -513,6 +513,7 @@ export interface StudyMaterial {
   userNote?: string;
   pinned?: boolean;
   pinnedAt?: number;
+  manualOrder?: number;
   reviewCheckpoints?: MaterialReviewCheckpoint[];
   lastMilestonePromptCount?: number;
   questions: QuestionItem[];
@@ -551,6 +552,7 @@ export interface MentalModelCard {
   sourceStageId?: string;
   sourceLessonId?: string;
   createdAt: number;
+  manualOrder?: number;
   reviewSchedule: ReviewSchedule;
 }
 
@@ -621,6 +623,7 @@ export interface ExplorationTopic {
   depthOverride?: 'deep' | 'compact';
   pinned?: boolean;
   pinnedAt?: number;
+  manualOrder?: number;
   createdAt: number;
   updatedAt: number;
 }

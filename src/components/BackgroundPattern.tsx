@@ -1,18 +1,210 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { isMobileNative } from '../core/platform';
 import {
   advanceDualWallpaperSlots,
   commitDualWallpaperSlot,
+  computeThemeRippleDurationMs,
+  consumeLastThemeTransitionOrigin,
   createInitialDualWallpaperState,
   DualWallpaperSlotState,
   getActiveThemePreset,
+  getCachedWallpaperDrawable,
+  isAppearanceDark,
   isPortraitMobileViewport,
   normalizeAppearance,
+  preloadAllPresetWallpapers,
   preloadAndDecodeWallpaper,
   registerWallpaperUnderlayPreparer,
+  resolveTargetWallpaperUrl,
   sanitizeCustomBgDataUrl,
 } from '../core/theme/themes';
 import { AppearanceSettings, ThemePresetId } from '../core/types';
+
+type WallpaperDrawable = HTMLImageElement | HTMLCanvasElement;
+
+function isDrawableReady(source: WallpaperDrawable | null): source is WallpaperDrawable {
+  if (!source) return false;
+  if (source instanceof HTMLCanvasElement) {
+    return source.width > 0 && source.height > 0;
+  }
+  return source.complete && source.naturalWidth > 0;
+}
+
+function detectMobileBgMode(): boolean {
+  if (isMobileNative()) return true;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(max-width: 760px)').matches;
+}
+
+function detectCanvas2dSupported(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const c = document.createElement('canvas');
+    return Boolean(c.getContext && (c.getContext('2d', { alpha: false }) || c.getContext('2d')));
+  } catch {
+    return false;
+  }
+}
+
+function computeBgCanvasSize(isMobileBg: boolean): { cw: number; ch: number } {
+  const vw = Math.max(1, typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const vh = Math.max(1, typeof window !== 'undefined' ? window.innerHeight : 800);
+  const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, isMobileBg ? 2 : 1.5);
+  const rawW = Math.round(vw * dpr);
+  const rawH = Math.round(vh * dpr);
+  const maxDim = isMobileBg ? 1600 : 1920;
+  const scaleDown = Math.min(1, maxDim / Math.max(rawW, rawH));
+  return {
+    cw: Math.max(1, Math.round(rawW * scaleDown)),
+    ch: Math.max(1, Math.round(rawH * scaleDown)),
+  };
+}
+
+function syncBgCanvasSize(canvas: HTMLCanvasElement, isMobileBg: boolean): { cw: number; ch: number } {
+  const { cw, ch } = computeBgCanvasSize(isMobileBg);
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  return { cw, ch };
+}
+
+function drawCoverSource(
+  ctx: CanvasRenderingContext2D,
+  source: WallpaperDrawable,
+  cw: number,
+  ch: number
+): boolean {
+  const natW = source instanceof HTMLCanvasElement ? source.width : source.naturalWidth;
+  const natH = source instanceof HTMLCanvasElement ? source.height : source.naturalHeight;
+  if (!natW || !natH) return false;
+
+  const imgRatio = natW / natH;
+  const dstRatio = cw / ch;
+  let sx = 0;
+  let sy = 0;
+  let sw = natW;
+  let sh = natH;
+  if (imgRatio > dstRatio) {
+    sw = natH * dstRatio;
+    sx = (natW - sw) * 0.5;
+  } else {
+    sh = natW / dstRatio;
+    sy = (natH - sh) * 0.5;
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
+  return true;
+}
+
+function preBlitCoverBuffer(
+  bufferRef: React.MutableRefObject<HTMLCanvasElement | null>,
+  source: WallpaperDrawable,
+  cw: number,
+  ch: number
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const buf = bufferRef.current || document.createElement('canvas');
+    bufferRef.current = buf;
+    if (buf.width !== cw || buf.height !== ch) {
+      buf.width = cw;
+      buf.height = ch;
+    }
+    const bctx = buf.getContext('2d', { alpha: false }) || buf.getContext('2d');
+    if (!bctx) return null;
+    bctx.globalAlpha = 1;
+    if (!drawCoverSource(bctx, source, cw, ch)) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function drawWallpaperCover(
+  canvas: HTMLCanvasElement,
+  source: WallpaperDrawable,
+  isMobileBg: boolean
+): boolean {
+  if (!isDrawableReady(source)) return false;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) return false;
+
+  const { cw, ch } = syncBgCanvasSize(canvas, isMobileBg);
+  ctx.globalAlpha = 1;
+  return drawCoverSource(ctx, source, cw, ch);
+}
+
+function drawWallpaperTransitionFrame(params: {
+  ctx: CanvasRenderingContext2D;
+  fromSource: WallpaperDrawable;
+  toSource: WallpaperDrawable;
+  cw: number;
+  ch: number;
+  ox: number;
+  oy: number;
+  maxR: number;
+  progress: number;
+  isDarkTarget: boolean;
+  preBlitted?: boolean;
+}): void {
+  const { ctx, fromSource, toSource, cw, ch, ox, oy, maxR, progress, isDarkTarget, preBlitted } = params;
+  const t = Math.max(0, Math.min(1, progress));
+  // Snappy-yet-velvety quadratic-plus ease-out: visibly blooms immediately on click/tap and glides smoothly to edges
+  const eased = 1 - Math.pow(1 - t, 2.2);
+
+  const blit = (src: WallpaperDrawable) => {
+    if (preBlitted && src instanceof HTMLCanvasElement && src.width === cw && src.height === ch) {
+      ctx.drawImage(src, 0, 0);
+    } else {
+      drawCoverSource(ctx, src, cw, ch);
+    }
+  };
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  blit(fromSource);
+
+  // Subtle late-stage ambient melt outside the circle so the final convergence feels silky
+  const outerAlpha = Math.pow(eased, 3) * 0.42;
+  if (outerAlpha > 0.01) {
+    ctx.globalAlpha = outerAlpha;
+    blit(toSource);
+  }
+
+  // Expanding circular reveal centered on the clicked/tapped button or theme card
+  const r = Math.max(10, maxR * (0.04 + 0.96 * eased));
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(ox, oy, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.globalAlpha = Math.min(1, 0.78 + 0.22 * eased);
+  blit(toSource);
+  ctx.restore();
+
+  // Luminous soft-edge wave halo along the expanding ripple front
+  const rimAlpha = Math.sin(Math.PI * Math.min(1, eased)) * (isDarkTarget ? 0.28 : 0.34);
+  if (rimAlpha > 0.01 && r < maxR * 0.99) {
+    const band = Math.max(40, Math.min(116, maxR * 0.095));
+    const innerR = Math.max(0, r - band * 0.7);
+    const grad = ctx.createRadialGradient(ox, oy, innerR, ox, oy, r + band * 0.45);
+    const rimRgb = isDarkTarget ? '178, 214, 255' : '255, 246, 220';
+    grad.addColorStop(0, `rgba(${rimRgb}, 0)`);
+    grad.addColorStop(0.65, `rgba(${rimRgb}, ${rimAlpha.toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${rimRgb}, 0)`);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, cw, ch);
+  }
+  ctx.restore();
+}
 
 interface BackgroundPatternProps {
   appearance: AppearanceSettings;
@@ -571,15 +763,70 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
   const preset = getActiveThemePreset(effective.themeId);
   const customImage = sanitizeCustomBgDataUrl(effective.customBgDataUrl);
   const [isPortraitMobile, setIsPortraitMobile] = useState(() => isPortraitMobileViewport());
+  const [isMobileBg, setIsMobileBg] = useState(() => detectMobileBgMode());
+  const [canvasSupported, setCanvasSupported] = useState(() => detectCanvas2dSupported());
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 900px) and (orientation: portrait)');
-    const sync = () => setIsPortraitMobile(mq.matches);
+    const mqPortrait = window.matchMedia('(max-width: 900px) and (orientation: portrait)');
+    const mqMobile = window.matchMedia('(max-width: 760px)');
+    const sync = () => {
+      setIsPortraitMobile(mqPortrait.matches);
+      setIsMobileBg(isMobileNative() || mqMobile.matches);
+    };
     sync();
-    mq.addEventListener?.('change', sync);
-    return () => mq.removeEventListener?.('change', sync);
+    mqPortrait.addEventListener?.('change', sync);
+    mqMobile.addEventListener?.('change', sync);
+    return () => {
+      mqPortrait.removeEventListener?.('change', sync);
+      mqMobile.removeEventListener?.('change', sync);
+    };
   }, []);
+
+  // Quietly pre-decode + pre-rasterize all 8 preset wallpapers (both desktop & mobile) right after startup
+  // prioritizing the current + complementary day/night pair so Click #1 is 100% hot on frame 0 with zero lag.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isDarkNow = isAppearanceDark(effective);
+    const currentUrl = resolveTargetWallpaperUrl(effective, isPortraitMobile);
+    const oppositeTheme: ThemePresetId = isDarkNow ? 'journal' : 'cosmos';
+    const oppositeUrl = resolveTargetWallpaperUrl(
+      { ...effective, themeId: oppositeTheme, patternId: 'theme-art', activeCustomThemeId: '' },
+      isPortraitMobile
+    );
+    const priorityUrls = [currentUrl, oppositeUrl].filter(Boolean);
+
+    type IdleWindow = Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const win = window as IdleWindow;
+    // Immediately warm ONLY the 1 complementary day/night theme (~60ms after first paint) so fast Click #1 has 0ms wait.
+    // Defer the remaining 6 non-priority desktop wallpapers until startup settles (~1.6s) so they never compete with Click #1.
+    const fastTimer = window.setTimeout(() => {
+      if (oppositeUrl) void preloadAndDecodeWallpaper(oppositeUrl, 1500);
+    }, 60);
+    let idleId: number | null = null;
+    const startRestSweep = () => {
+      if (win.requestIdleCallback) {
+        idleId = win.requestIdleCallback(
+          () => {
+            idleId = null;
+            void preloadAllPresetWallpapers(isPortraitMobile, 1500, priorityUrls);
+          },
+          { timeout: isMobileBg ? 900 : 2200 }
+        );
+      } else {
+        void preloadAllPresetWallpapers(isPortraitMobile, 1500, priorityUrls);
+      }
+    };
+    const restDelayTimer = window.setTimeout(startRestSweep, isMobileBg ? 700 : 1600);
+    return () => {
+      window.clearTimeout(fastTimer);
+      window.clearTimeout(restDelayTimer);
+      if (idleId !== null) win.cancelIdleCallback?.(idleId);
+    };
+  }, [isMobileBg, isPortraitMobile]);
 
   const activeImage =
     effective.themeId === 'custom'
@@ -595,6 +842,64 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
   slotsRef.current = slots;
   const slotARef = useRef<HTMLImageElement | null>(null);
   const slotBRef = useRef<HTMLImageElement | null>(null);
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fromBufCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const toBufCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgAnimRafRef = useRef<number | null>(null);
+  const bgCanvasReqRef = useRef(0);
+  const bgDrawnDrawableRef = useRef<WallpaperDrawable | null>(null);
+  const bgDrawnUrlRef = useRef('');
+  const shaderWarmedRef = useRef(false);
+
+  // One-time invisible GPU shader & offscreen surface warm-up right after startup paint:
+  // Pre-allocates the 1:1 transition buffers and runs 1 offscreen arc+clip+radialGradient pass
+  // so D3D11/ANGLE compiles those GPU shaders during idle startup instead of stalling Click #1.
+  useEffect(() => {
+    if (!canvasSupported || isMobileBg || shaderWarmedRef.current || typeof window === 'undefined') return;
+    const warmPipeline = () => {
+      if (shaderWarmedRef.current) return;
+      shaderWarmedRef.current = true;
+      try {
+        // Compute dimensions cleanly WITHOUT touching mainCanvas.width/height (setting canvas.width clears pixels!)
+        const { cw, ch } = computeBgCanvasSize(false);
+        const fBuf = fromBufCanvasRef.current || document.createElement('canvas');
+        fromBufCanvasRef.current = fBuf;
+        fBuf.width = cw;
+        fBuf.height = ch;
+        const tBuf = toBufCanvasRef.current || document.createElement('canvas');
+        toBufCanvasRef.current = tBuf;
+        tBuf.width = cw;
+        tBuf.height = ch;
+
+        const fCtx = fBuf.getContext('2d', { alpha: false }) || fBuf.getContext('2d');
+        const tCtx = tBuf.getContext('2d', { alpha: false }) || tBuf.getContext('2d');
+        if (!fCtx || !tCtx) return;
+        fCtx.fillStyle = '#141c2c';
+        fCtx.fillRect(0, 0, cw, ch);
+        tCtx.fillStyle = '#f6efe4';
+        tCtx.fillRect(0, 0, cw, ch);
+        // Compile circle-clip stencil + radial gradient wave halo shaders offscreen once
+        drawWallpaperTransitionFrame({
+          ctx: fCtx,
+          fromSource: fBuf,
+          toSource: tBuf,
+          cw,
+          ch,
+          ox: Math.round(cw * 0.85),
+          oy: 36,
+          maxR: Math.ceil(Math.hypot(cw, ch)),
+          progress: 0.45,
+          isDarkTarget: true,
+          preBlitted: true,
+        });
+      } catch {
+        // Non-fatal
+      }
+    };
+    const timer = window.setTimeout(warmPipeline, 180);
+    return () => window.clearTimeout(timer);
+  }, [canvasSupported, isMobileBg]);
   const targetImageRef = useRef(activeImage);
   const preparedUnderlayUrlRef = useRef('');
   const reqIdRef = useRef(0);
@@ -675,12 +980,212 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
     };
   }, []);
 
+  // Unified Desktop + Mobile single-canvas synchronous GPU wallpaper renderer + smooth radial-ripple transition:
+  // Pre-blits both outgoing & incoming wallpapers ONCE to 1:1 screen-sized offscreen canvases so every 60fps frame
+  // is a <0.5ms GPU-to-GPU blit (zero SVG re-rasterization, zero JPEG re-decode, zero startViewTransition stall).
+  useLayoutEffect(() => {
+    if (!canvasSupported) return;
+    const canvas = bgCanvasRef.current;
+    if (!canvas) return;
+    const reqId = ++bgCanvasReqRef.current;
+
+    const cancelCanvasAnim = () => {
+      if (bgAnimRafRef.current !== null) {
+        cancelAnimationFrame(bgAnimRafRef.current);
+        bgAnimRafRef.current = null;
+      }
+    };
+
+    if (!activeImage) {
+      cancelCanvasAnim();
+      bgDrawnDrawableRef.current = null;
+      bgDrawnUrlRef.current = '';
+      return;
+    }
+
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const allowCanvasTransition = showFx && !reduced;
+    const transitionDurationMs = computeThemeRippleDurationMs(effective.transitionMs, isMobileBg);
+    const isDarkTarget = preset?.mode === 'night' || document.documentElement.dataset.dark === '1';
+
+    const paintDrawable = (nextDrawable: WallpaperDrawable, nextUrl: string) => {
+      const prevDrawable = bgDrawnDrawableRef.current;
+      const prevUrl = bgDrawnUrlRef.current;
+      const wasAnimating = bgAnimRafRef.current !== null;
+      cancelCanvasAnim();
+
+      let ctx: CanvasRenderingContext2D | null = null;
+      try {
+        ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+      } catch {
+        ctx = null;
+      }
+      if (!ctx) {
+        setCanvasSupported(false);
+        return;
+      }
+
+      // First boot paint, static mode, or identical image -> crisp immediate synchronous draw
+      if (!allowCanvasTransition || !prevDrawable || prevUrl === nextUrl || typeof requestAnimationFrame !== 'function') {
+        const ok = drawWallpaperCover(canvas, nextDrawable, isMobileBg);
+        if (!ok) {
+          setCanvasSupported(false);
+          return;
+        }
+        bgDrawnDrawableRef.current = nextDrawable;
+        bgDrawnUrlRef.current = nextUrl;
+        return;
+      }
+
+      // If user rapid-clicked/tapped mid-transition, capture current live canvas pixels into a reusable snapshot
+      // so the new transition pivots seamlessly from the live frame with zero jump-back!
+      let fromSource: WallpaperDrawable = prevDrawable;
+      if (wasAnimating && canvas.width > 0 && canvas.height > 0 && typeof document !== 'undefined') {
+        try {
+          const snap = bgSnapshotCanvasRef.current || document.createElement('canvas');
+          bgSnapshotCanvasRef.current = snap;
+          if (snap.width !== canvas.width || snap.height !== canvas.height) {
+            snap.width = canvas.width;
+            snap.height = canvas.height;
+          }
+          const snapCtx = snap.getContext('2d', { alpha: false }) || snap.getContext('2d');
+          if (snapCtx) {
+            snapCtx.drawImage(canvas, 0, 0);
+            fromSource = snap;
+          }
+        } catch {
+          fromSource = prevDrawable;
+        }
+      }
+
+      const { cw, ch } = syncBgCanvasSize(canvas, isMobileBg);
+      const originSnap = consumeLastThemeTransitionOrigin(2200);
+      const ox = originSnap ? Math.round((originSnap.x / originSnap.vw) * cw) : Math.round(cw * 0.5);
+      const oy = originSnap ? Math.round((originSnap.y / originSnap.vh) * ch) : Math.round(ch * 0.5);
+      const maxR = Math.max(
+        1,
+        Math.ceil(Math.hypot(Math.max(ox, cw - ox), Math.max(oy, ch - oy)))
+      );
+
+      // Reuse pre-rasterized 1:1 GPU surfaces directly when dimensions already match (zero redundant VRAM upload!)
+      const fromReady =
+        fromSource instanceof HTMLCanvasElement && fromSource.width === cw && fromSource.height === ch
+          ? fromSource
+          : preBlitCoverBuffer(fromBufCanvasRef, fromSource, cw, ch);
+      const toReady =
+        nextDrawable instanceof HTMLCanvasElement && nextDrawable.width === cw && nextDrawable.height === ch
+          ? nextDrawable
+          : preBlitCoverBuffer(toBufCanvasRef, nextDrawable, cw, ch);
+      const preBlitted = Boolean(fromReady && toReady);
+      const animFrom: WallpaperDrawable = preBlitted && fromReady ? fromReady : fromSource;
+      const animTo: WallpaperDrawable = preBlitted && toReady ? toReady : nextDrawable;
+
+      bgDrawnDrawableRef.current = nextDrawable;
+      bgDrawnUrlRef.current = nextUrl;
+
+      // Paint Frame 0 synchronously inside useLayoutEffect so the transition blooms immediately on click/tap
+      drawWallpaperTransitionFrame({
+        ctx,
+        fromSource: animFrom,
+        toSource: animTo,
+        cw,
+        ch,
+        ox,
+        oy,
+        maxR,
+        progress: 0.04,
+        isDarkTarget,
+        preBlitted,
+      });
+
+      const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const tick = (now: number) => {
+        if (reqId !== bgCanvasReqRef.current) return;
+        const elapsed = Math.max(0, now - startAt);
+        const rawT = Math.min(1, elapsed / Math.max(120, transitionDurationMs));
+        if (rawT >= 1) {
+          bgAnimRafRef.current = null;
+          ctx.globalAlpha = 1;
+          if (preBlitted && toReady) {
+            ctx.drawImage(toReady, 0, 0);
+          } else {
+            drawCoverSource(ctx, nextDrawable, cw, ch);
+          }
+          return;
+        }
+        drawWallpaperTransitionFrame({
+          ctx,
+          fromSource: animFrom,
+          toSource: animTo,
+          cw,
+          ch,
+          ox,
+          oy,
+          maxR,
+          progress: 0.04 + 0.96 * rawT,
+          isDarkTarget,
+          preBlitted,
+        });
+        bgAnimRafRef.current = requestAnimationFrame(tick);
+      };
+      bgAnimRafRef.current = requestAnimationFrame(tick);
+    };
+
+    const cached = getCachedWallpaperDrawable(activeImage);
+    if (isDrawableReady(cached)) {
+      paintDrawable(cached, activeImage);
+      return;
+    }
+
+    void preloadAndDecodeWallpaper(activeImage, 5000).then(() => {
+      if (reqId !== bgCanvasReqRef.current) return;
+      const loaded = getCachedWallpaperDrawable(activeImage);
+      if (isDrawableReady(loaded) && bgCanvasRef.current) {
+        paintDrawable(loaded, activeImage);
+        return;
+      }
+      // Never permanently disable canvas mode on a slow image load; fall back to a direct Image onload.
+      if (typeof Image !== 'undefined' && bgCanvasRef.current) {
+        const directImg = new Image();
+        directImg.onload = () => {
+          if (reqId !== bgCanvasReqRef.current || !bgCanvasRef.current) return;
+          paintDrawable(directImg, activeImage);
+        };
+        directImg.src = activeImage;
+      }
+    });
+  }, [activeImage, isMobileBg, canvasSupported, showFx, effective.transitionMs, preset?.mode]);
+
+  useEffect(() => {
+    if (!canvasSupported || typeof window === 'undefined') return;
+    const handleResize = () => {
+      if (bgAnimRafRef.current !== null) {
+        cancelAnimationFrame(bgAnimRafRef.current);
+        bgAnimRafRef.current = null;
+      }
+      const canvas = bgCanvasRef.current;
+      const drawable = bgDrawnDrawableRef.current;
+      if (canvas && isDrawableReady(drawable)) {
+        drawWallpaperCover(canvas, drawable, isMobileBg);
+      }
+    };
+    window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('orientationchange', handleResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+    };
+  }, [isMobileBg, canvasSupported]);
+
   useLayoutEffect(() => {
     if (effective.themeId === fxThemes.current && (!vtActive || !fxThemes.outgoing)) return;
     const reduced =
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    if (!showFx || vtActive || reduced) {
+    // Swap living SVG scene cleanly via single-stage fade-in (zero overlapping dual SVG trees during switch)
+    if (!showFx || vtActive || canvasSupported || isMobileBg || reduced) {
       if (fxTimerRef.current !== null) {
         window.clearTimeout(fxTimerRef.current);
         fxTimerRef.current = null;
@@ -695,9 +1200,12 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       fxTimerRef.current = null;
       setFxThemes((s) => ({ ...s, outgoing: null }));
     }, 390);
-  }, [effective.themeId, showFx, vtActive, fxThemes.current, fxThemes.outgoing]);
+  }, [effective.themeId, showFx, vtActive, canvasSupported, isMobileBg, fxThemes.current, fxThemes.outgoing]);
 
   useLayoutEffect(() => {
+    if (canvasSupported) {
+      return;
+    }
     if (activeImage === targetImageRef.current && (!vtActive || !slotsRef.current.fadingSlot)) {
       return;
     }
@@ -821,7 +1329,7 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
     return () => {
       clearPendingTimers();
     };
-  }, [activeImage, showFx, vtActive]);
+  }, [activeImage, showFx, vtActive, isMobileBg, canvasSupported]);
 
   useEffect(() => {
     return () => {
@@ -829,6 +1337,7 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       if (fxTimerRef.current !== null) window.clearTimeout(fxTimerRef.current);
       if (raf1Ref.current !== null) cancelAnimationFrame(raf1Ref.current);
       if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
+      if (bgAnimRafRef.current !== null) cancelAnimationFrame(bgAnimRafRef.current);
     };
   }, []);
 
@@ -873,7 +1382,8 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
 
   const slotAInfo = getSlotRenderInfo('a');
   const slotBInfo = getSlotRenderInfo('b');
-  const hasAnyImage = Boolean(renderSlots.slotA || renderSlots.slotB);
+  const useGpuCanvas = canvasSupported;
+  const hasAnyImage = useGpuCanvas ? Boolean(activeImage) : Boolean(renderSlots.slotA || renderSlots.slotB);
 
   return (
     <div
@@ -883,28 +1393,42 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       aria-hidden="true"
     >
       {!hasAnyImage && <div className="wl-bg-dot-grid" />}
-      {slotAInfo.url ? (
-        <img
-          ref={slotARef}
-          data-bg-slot="a"
-          src={slotAInfo.url}
-          alt=""
-          decoding="sync"
-          draggable={false}
-          className={slotAInfo.className}
-        />
-      ) : null}
-      {slotBInfo.url ? (
-        <img
-          ref={slotBRef}
-          data-bg-slot="b"
-          src={slotBInfo.url}
-          alt=""
-          decoding="sync"
-          draggable={false}
-          className={slotBInfo.className}
-        />
-      ) : null}
+      <div className="wl-bg-photo-stage">
+        {useGpuCanvas ? (
+          activeImage ? (
+            <canvas
+              ref={bgCanvasRef}
+              data-bg-canvas="1"
+              className="wl-bg-photo wl-bg-canvas is-slot-base"
+            />
+          ) : null
+        ) : (
+          <>
+            {slotAInfo.url ? (
+              <img
+                ref={slotARef}
+                data-bg-slot="a"
+                src={slotAInfo.url}
+                alt=""
+                decoding="sync"
+                draggable={false}
+                className={slotAInfo.className}
+              />
+            ) : null}
+            {slotBInfo.url ? (
+              <img
+                ref={slotBRef}
+                data-bg-slot="b"
+                src={slotBInfo.url}
+                alt=""
+                decoding="sync"
+                draggable={false}
+                className={slotBInfo.className}
+              />
+            ) : null}
+          </>
+        )}
+      </div>
       {hasAnyImage && <div className="wl-bg-veil" />}
       <div className="wl-bg-grain" />
       {showFx && <div className="wl-bg-atmosphere" />}
@@ -917,7 +1441,7 @@ export const BackgroundPattern: React.FC<BackgroundPatternProps> = ({
       {showFx && (
         <div
           key={`scene-in-${renderFxCurrent}`}
-          className={`wl-scene-fx-stage ${renderFxOutgoing ? 'is-entering' : ''}`}
+          className={`wl-scene-fx-stage ${renderFxOutgoing ? 'is-entering' : useGpuCanvas ? 'is-mobile-fade' : ''}`}
         >
           {renderFxCurrent !== 'custom' && renderLivingScene(renderFxCurrent)}
           <div className="wl-ambient-fx">{renderAmbientFx(renderFxCurrent)}</div>

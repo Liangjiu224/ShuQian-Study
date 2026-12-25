@@ -57,8 +57,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     else lastDayThemeRef.current = effAppearance.themeId;
   }, [effAppearance.themeId, isDark]);
 
-  // Idle preheat of current & complementary day/night wallpaper into strong-ref LRU cache
-  // so the very first click on the sun/moon button is as silky as the Nth click.
+  // Fast post-paint preheat of current & complementary day/night wallpaper into strong-ref LRU cache
+  // so even an immediate Click #1 on the sun/moon button is 100% hot on frame 0.
   useEffect(() => {
     const warm = () => {
       const currentUrl = resolveTargetWallpaperUrl(effAppearance);
@@ -72,16 +72,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       });
       if (oppositeUrl) void preloadAndDecodeWallpaper(oppositeUrl, 1500);
     };
-    type IdleWindow = Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    const win = typeof window !== 'undefined' ? (window as IdleWindow) : null;
-    if (win?.requestIdleCallback) {
-      const idleId = win.requestIdleCallback(warm, { timeout: 1400 });
-      return () => win.cancelIdleCallback?.(idleId);
-    }
-    const timer = window.setTimeout(warm, 1200);
+    const timer = window.setTimeout(warm, 100);
     return () => window.clearTimeout(timer);
   }, [effAppearance.themeId, effAppearance.customBgDataUrl, isDark]);
 

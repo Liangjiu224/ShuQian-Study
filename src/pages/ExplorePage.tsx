@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { StageTransitionSignal, TransitionStage } from '../components/PageTransitionPane';
 import { SpringPillBg } from '../components/SpringPillBg';
+import { useLongPressCardSort } from '../components/useLongPressCardSort';
 import {
   ArrowDown,
   ArrowLeft,
@@ -56,6 +58,7 @@ import {
   sanitizeFileName,
 } from '../core/export/markdown-export';
 import { getDict } from '../core/i18n/translations';
+import { isMobileNative } from '../core/platform';
 import { triggerFileDownload } from '../core/store/backup';
 import { extractMaterialContent } from '../core/ingest/extractor';
 import { createId } from '../core/ingest/queue';
@@ -90,7 +93,7 @@ import {
   useSpeechState,
 } from '../core/speech/tts';
 import { useStore } from '../core/store/store';
-import { normalizeAppearance } from '../core/theme/themes';
+import { computePageTransitionTiming, normalizeAppearance } from '../core/theme/themes';
 import type {
   CheckBlock,
   ConceptExtension, ConceptNode, ExplorationMode, ExplorationTopic, ForeignTargetLang,
@@ -289,7 +292,23 @@ function Lobby({
   onOpenModels?: () => void;
   onOpenConceptCard?: (term?: string) => void;
 }) {
-  const { db, loaded, addExploration, deleteExploration, togglePinExploration, updateSettings } = useStore();
+  const {
+    db,
+    loaded,
+    addExploration,
+    deleteExploration,
+    togglePinExploration,
+    reorderExplorations,
+    updateSettings,
+  } = useStore();
+  const sortedLobbyExplorations = React.useMemo(
+    () => sortTasksByPinnedAndRecent(db.explorations),
+    [db.explorations]
+  );
+  const lobbySort = useLongPressCardSort({
+    items: sortedLobbyExplorations,
+    onCommitOrder: (orderedIds, pinSync) => reorderExplorations(orderedIds, pinSync),
+  });
   const effAppearance = normalizeAppearance(db.settings.appearance);
   const isClean4A = effAppearance.uiLayoutStyle === 'clean4a';
   const hideInspirations = Boolean(effAppearance.hideExploreInspirations);
@@ -767,11 +786,12 @@ function Lobby({
         <p style={muted}>开启一个主题或实例后，可以在这里接着上次读到的地方继续。</p>
       )}
       <div className={isClean4A ? 'wl-material-grid wl-grid-4a-2col' : 'wl-material-grid'}>
-        {sortTasksByPinnedAndRecent(db.explorations).map((topic) => {
+        {lobbySort.displayItems.map((topic) => {
           const summaryText = topic.overview || topic.initialGoal;
           return (
             <article
               key={topic.id}
+              {...lobbySort.getCardProps(topic.id)}
               className={isClean4A ? 'wl-material-card wl-card-4a' : 'wl-material-card'}
               onClick={() => onOpen(topic.id)}
             >
@@ -1220,6 +1240,31 @@ interface RoomProps {
 
 function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChangeRoomView, onConsumeRoomViewBack, onBack, onOpenSettings }: RoomProps) {
   const { db, updateExploration, updateSettings, addMentalModel, deleteMentalModel, upsertMemories } = useStore();
+  const effAppearance = normalizeAppearance(db.settings.appearance);
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const allowRoomMotion = effAppearance.ambientMotion !== false && !reducedMotion;
+  const isMobileView =
+    isMobileNative() ||
+    (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 760px)').matches));
+  const roomTiming = computePageTransitionTiming(effAppearance.transitionMs, allowRoomMotion, isMobileView);
+  const [roomViewSwitchNonce, setRoomViewSwitchNonce] = useState(0);
+  const prevRoomViewRef = useRef(roomView);
+  useLayoutEffect(() => {
+    if (prevRoomViewRef.current !== roomView) {
+      prevRoomViewRef.current = roomView;
+      setRoomViewSwitchNonce((n) => n + 1);
+    }
+  }, [roomView]);
+  const roomViewSignalRef = useRef<StageTransitionSignal>({
+    dir: roomView === 'plan' ? 'backward' : 'forward',
+    kind: 'tab',
+  });
+  roomViewSignalRef.current = {
+    dir: roomView === 'plan' ? 'backward' : 'forward',
+    kind: 'tab',
+  };
   const t = getDict(db.settings.appearance.language);
   const language = db.settings.appearance.language;
   const { run, stop, busy, errors } = useRoomRequests();
@@ -1965,7 +2010,7 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
     }
     const latestMastery = [...entry.turns]
       .reverse()
-      .flatMap((turn) => turn.blocks)
+      .flatMap((turn) => (Array.isArray(turn.blocks) ? turn.blocks : []))
       .find((b) => b.t === 'mastery_ready');
     const takeaway =
       latestMastery && latestMastery.t === 'mastery_ready' ? latestMastery.summary : undefined;
@@ -2759,24 +2804,41 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
       </div>
     )}
     {errors.roadmap && <div className="wl-pane-header" role="alert">{errors.roadmap}</div>}
-    {planning ? teaching : isStaged && lessons.length > 0 && roomView === 'plan' ? (
-      <div key="explore-view-plan" className="wl-room-view-plan wl-room-view-switch">
-        <LearningPlanGraph
-          topic={topic}
-          activeLessonId={lesson?.id}
-          onEnterLesson={(lessonId) => {
-            selectLesson(lessonId);
-            setRoomView('teach');
-          }}
-          onToggleMastered={toggleLessonMastered}
-          onAddLesson={(newTitle) => addLesson(newTitle)}
-        />
-      </div>
-    ) : <div
-      key="explore-view-teach"
-      className={`wl-explore-workspace wl-room-teach-enter${drawer && entry && !branchFloating ? '' : ' no-branch'}`}
-      style={{ '--branch-w': `${branchWidth}px` } as React.CSSProperties}
-    >
+    {planning ? teaching : (
+      <div className="wl-subview-stage">
+        {(() => {
+          const showingPlan = isStaged && lessons.length > 0 && roomView === 'plan';
+          return (
+            <TransitionStage
+              stageKey={showingPlan ? 'explore-view-plan' : 'explore-view-teach'}
+              className={
+                showingPlan
+                  ? 'wl-subview-pane wl-room-view-plan wl-room-view-switch'
+                  : `wl-subview-pane wl-explore-workspace wl-room-teach-enter${drawer && entry && !branchFloating ? '' : ' no-branch'}`
+              }
+              style={showingPlan ? undefined : ({ '--branch-w': `${branchWidth}px` } as React.CSSProperties)}
+              dir={showingPlan ? 'backward' : 'forward'}
+              kind="tab"
+              latestSignalRef={roomViewSignalRef}
+              animated={allowRoomMotion && roomViewSwitchNonce > 0}
+              exitAnimated={allowRoomMotion}
+              enterMs={Math.round(roomTiming.enterSec * 1000)}
+              exitMs={Math.round(roomTiming.exitSec * 1000)}
+              travelPx={roomTiming.distancePx}
+            >
+              {showingPlan ? (
+                <LearningPlanGraph
+                  topic={topic}
+                  activeLessonId={lesson?.id}
+                  onEnterLesson={(lessonId) => {
+                    selectLesson(lessonId);
+                    setRoomView('teach');
+                  }}
+                  onToggleMastered={toggleLessonMastered}
+                  onAddLesson={(newTitle) => addLesson(newTitle)}
+                />
+              ) : (
+                <>
       {mobileSidebarPresence.mounted && typeof document !== 'undefined'
         ? createPortal(
             <>
@@ -2852,7 +2914,13 @@ function Room({ topic, stage, lesson, node, roomView, roomViewBackTarget, onChan
         }}
       />
       <style>{'::highlight(' + markName + ') { background-color: var(--marker); color: var(--ink); }'}</style>
-    </div>}
+                </>
+              )}
+            </TransitionStage>
+          );
+        })()}
+      </div>
+    )}
     {entry && (
       <VerifyModal
         open={verifyOpen}
@@ -2953,46 +3021,99 @@ export const ExplorePage: React.FC<ExplorePageProps> = ({
     }
   }, [initialTopicId, initialLessonId, db.explorations, updateExploration]);
 
-  if (!topic) {
-    return (
-      <Lobby
-        initialMode={initialMode}
-        initialGoal={initialGoal}
-        onOpen={setOpenId}
-        onOpenSettings={onOpenSettings}
-        onOpenModels={onOpenModels}
-        onOpenConceptCard={onOpenConceptCard}
-      />
-    );
-  }
-  const activeRoadmap = (topic.mode === 'roadmap' || topic.mode === 'example') && topic.planningPhase === 'active';
-  const stage = activeRoadmap ? topic.stages.find(s => s.lessons.some(l => l.id === topic.activeLessonId))
-    ?? topic.stages.find(s => s.lessons.length) : undefined;
-  const lesson = stage?.lessons.find(l => l.id === topic.activeLessonId) ?? stage?.lessons[0];
-  const node = topic.mode === 'concept' ? topic.conceptNodes.find(n => n.id === topic.activeNodeId) ?? topic.conceptNodes[0] : undefined;
-  const allLessons = topic.stages.flatMap((s) => s.lessons);
+  const effAppearance = normalizeAppearance(db.settings.appearance);
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const allowMotion = effAppearance.ambientMotion !== false && !reducedMotion;
+  const isMobileView =
+    isMobileNative() ||
+    (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 760px)').matches));
+  const subTiming = computePageTransitionTiming(effAppearance.transitionMs, allowMotion, isMobileView);
+  const [lobbyRoomSwitchNonce, setLobbyRoomSwitchNonce] = useState(0);
+  const prevInTopicRef = useRef(Boolean(topic));
+  useLayoutEffect(() => {
+    const inTopic = Boolean(topic);
+    if (prevInTopicRef.current !== inTopic) {
+      prevInTopicRef.current = inTopic;
+      setLobbyRoomSwitchNonce((n) => n + 1);
+    }
+  }, [Boolean(topic)]);
+  const lobbyRoomSignalRef = useRef<StageTransitionSignal>({
+    dir: topic ? 'forward' : 'backward',
+    kind: topic ? 'drill-in' : 'drill-out',
+  });
+  lobbyRoomSignalRef.current = {
+    dir: topic ? 'forward' : 'backward',
+    kind: topic ? 'drill-in' : 'drill-out',
+  };
+  const activeRoadmap = topic ? (topic.mode === 'roadmap' || topic.mode === 'example') && topic.planningPhase === 'active' : false;
+  const stage = topic && activeRoadmap
+    ? topic.stages.find(s => s.lessons.some(l => l.id === topic.activeLessonId))
+      ?? topic.stages.find(s => s.lessons.length)
+    : undefined;
+  const lesson = stage?.lessons.find(l => l.id === topic?.activeLessonId) ?? stage?.lessons[0];
+  const node = topic?.mode === 'concept'
+    ? topic.conceptNodes.find(n => n.id === topic.activeNodeId) ?? topic.conceptNodes[0]
+    : undefined;
+  const allLessons = topic ? topic.stages.flatMap((s) => s.lessons) : [];
   const hasAnyTurns = allLessons.some((l) => l.turns.length > 0);
-  const effectiveRoomView: 'plan' | 'teach' =
-    roomViews[topic.id] ?? (activeRoadmap && allLessons.length > 0 && !hasAnyTurns ? 'plan' : 'teach');
-  return <Room key={[topic.id, topic.mode, topic.planningPhase, lesson?.id ?? node?.id].join('/')}
-    topic={topic} stage={stage} lesson={lesson} node={node}
-    roomView={effectiveRoomView}
-    roomViewBackTarget={roomViewBackMap[topic.id]}
-    onChangeRoomView={(nextView, recordBackFrom) => {
-      setRoomViews((prev) => ({ ...prev, [topic.id]: nextView }));
-      if (recordBackFrom && recordBackFrom !== nextView) {
-        setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: recordBackFrom }));
-      }
-    }}
-    onConsumeRoomViewBack={() => {
-      const target = roomViewBackMap[topic.id];
-      if (!target) return;
-      setRoomViews((prev) => ({ ...prev, [topic.id]: target }));
-      setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: undefined }));
-    }}
-    onBack={() => {
-      setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: undefined }));
-      setOpenId(null);
-    }}
-    onOpenSettings={onOpenSettings} />;
+  const effectiveRoomView: 'plan' | 'teach' = topic
+    ? roomViews[topic.id] ?? (activeRoadmap && allLessons.length > 0 && !hasAnyTurns ? 'plan' : 'teach')
+    : 'teach';
+
+  return (
+    <div className="wl-subview-stage">
+      <TransitionStage
+        stageKey={!topic ? 'explore-lobby' : `explore-room:${topic.id}`}
+        className="wl-subview-pane"
+        dir={!topic ? 'backward' : 'forward'}
+        kind={!topic ? 'drill-out' : 'drill-in'}
+        latestSignalRef={lobbyRoomSignalRef}
+        animated={allowMotion && lobbyRoomSwitchNonce > 0}
+        exitAnimated={allowMotion}
+        enterMs={Math.round(subTiming.enterSec * 1000)}
+        exitMs={Math.round(subTiming.exitSec * 1000)}
+        travelPx={subTiming.distancePx}
+      >
+        {!topic ? (
+          <Lobby
+            initialMode={initialMode}
+            initialGoal={initialGoal}
+            onOpen={setOpenId}
+            onOpenSettings={onOpenSettings}
+            onOpenModels={onOpenModels}
+            onOpenConceptCard={onOpenConceptCard}
+          />
+        ) : (
+          <Room
+            key={[topic.id, topic.mode, topic.planningPhase, lesson?.id ?? node?.id].join('/')}
+            topic={topic}
+            stage={stage}
+            lesson={lesson}
+            node={node}
+            roomView={effectiveRoomView}
+            roomViewBackTarget={roomViewBackMap[topic.id]}
+            onChangeRoomView={(nextView, recordBackFrom) => {
+              setRoomViews((prev) => ({ ...prev, [topic.id]: nextView }));
+              if (recordBackFrom && recordBackFrom !== nextView) {
+                setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: recordBackFrom }));
+              }
+            }}
+            onConsumeRoomViewBack={() => {
+              const target = roomViewBackMap[topic.id];
+              if (!target) return;
+              setRoomViews((prev) => ({ ...prev, [topic.id]: target }));
+              setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: undefined }));
+            }}
+            onBack={() => {
+              setRoomViewBackMap((prev) => ({ ...prev, [topic.id]: undefined }));
+              setOpenId(null);
+            }}
+            onOpenSettings={onOpenSettings}
+          />
+        )}
+      </TransitionStage>
+    </div>
+  );
 };

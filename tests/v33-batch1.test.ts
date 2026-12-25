@@ -1,26 +1,40 @@
 // @vitest-environment happy-dom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundPattern } from '../src/components/BackgroundPattern';
 import { SpringPillBg } from '../src/components/SpringPillBg';
+import { PageTransitionPane, TransitionStage } from '../src/components/PageTransitionPane';
+import {
+  mergeReorderedSubsetIds,
+  sortMentalModels,
+  sortTasksByPinnedAndRecent,
+} from '../src/core/pedagogy/scroll-policy';
+import { AnimatePresence } from 'motion/react';
 import {
   advanceDualWallpaperSlots,
   applyAppearanceToDocument,
   commitDualWallpaperSlot,
   computeFrostedGlassTokens,
   computeMotionDurationTokens,
+  computePageTransitionTiming,
   computeThemeRippleDurationMs,
+  consumeLastThemeTransitionOrigin,
   computeThemeRippleRadius,
   createInitialDualWallpaperState,
   DEFAULT_APPEARANCE,
   extractStyleProfile,
   extractThemeClickOrigin,
   FROSTED_GLASS_PRESETS,
+  getCachedWallpaperDrawable,
   getCachedWallpaperImage,
   getWallpaperDecodeCacheSize,
   isWallpaperDecoded,
   normalizeAppearance,
+  preloadAllMobilePresetWallpapers,
+  preloadAllPresetWallpapers,
   preloadAndDecodeWallpaper,
   registerWallpaperUnderlayPreparer,
   resetAppliedAppearanceCache,
@@ -119,10 +133,10 @@ describe('v3.3.0 Batch 1 — Dual-Slot Wallpaper Pre-Decode & Cache', () => {
     expect(cachedOk).toBe(true);
 
     // LRU cap stays bounded when many unique wallpapers are decoded
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 20; i++) {
       await preloadAndDecodeWallpaper(`./backgrounds/extra-${i}.jpg`, 100);
     }
-    expect(getWallpaperDecodeCacheSize()).toBeLessThanOrEqual(12);
+    expect(getWallpaperDecodeCacheSize()).toBeLessThanOrEqual(16);
 
     // Hanging image resolves false cleanly after timeout without throwing
     class HangingImage {
@@ -229,11 +243,12 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
     Reflect.deleteProperty(document, 'startViewTransition');
   });
 
-  it('uses zero-tear underlay+snap path on mobile (bypassing WebView VT) and WAAPI circular VT on desktop (Scheme 4A)', async () => {
+  it('uses unified zero-stall GPU canvas radial-ripple + atomic snap on BOTH mobile and desktop (zero startViewTransition freeze)', async () => {
     class InstantImage {
       decoding = '';
       complete = true;
       naturalWidth = 1080;
+      naturalHeight = 1080;
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
       src = '';
@@ -245,12 +260,6 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
     const prepareSpy = vi.fn(async () => {});
     registerWallpaperUnderlayPreparer(prepareSpy);
 
-    const animateSpy = vi.fn(() => ({ finished: Promise.resolve() } as unknown as Animation));
-    Object.defineProperty(document.documentElement, 'animate', {
-      value: animateSpy,
-      configurable: true,
-      writable: true,
-    });
     const startVtSpy = vi.fn((cb: () => void) => {
       cb();
       return { ready: Promise.resolve(), finished: Promise.resolve() };
@@ -261,7 +270,7 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
       writable: true,
     });
 
-    // 1. Mobile viewport: skips startViewTransition completely to avoid Android WebView Skia tile tearing
+    // 1. Mobile viewport: skips startViewTransition & prepareWallpaperUnderlay, records exact tapped origin for GPU <canvas>
     vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
       matches: query.includes('max-width: 760px') || query.includes('max-width: 900px'),
       media: query,
@@ -282,12 +291,33 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
     });
 
     expect(startVtSpy).not.toHaveBeenCalled();
-    expect(prepareSpy).toHaveBeenCalledWith('./backgrounds/mobile/cosmos-mobile.jpg', 480);
+    expect(prepareSpy).not.toHaveBeenCalled();
     expect(mobileCommit).toHaveBeenCalledTimes(1);
     expect(isWallpaperDecoded('./backgrounds/mobile/cosmos-mobile.jpg')).toBe(true);
+    expect(getCachedWallpaperDrawable('./backgrounds/mobile/cosmos-mobile.jpg')).not.toBeNull();
     expect(document.documentElement.dataset.themeVeil).toBeUndefined();
+    const mobileOrigin = consumeLastThemeTransitionOrigin(2000);
+    expect(mobileOrigin).not.toBeNull();
+    expect(mobileOrigin?.x).toBe(340);
+    expect(mobileOrigin?.y).toBe(28);
+    expect(consumeLastThemeTransitionOrigin(2000)).toBeNull();
+    expect(computeThemeRippleDurationMs(280, true)).toBe(420);
+    expect(computeThemeRippleDurationMs(480, true)).toBe(520);
+    expect(computeThemeRippleDurationMs(680, true)).toBe(620);
 
-    // 2. Desktop viewport: pre-mounts underlay & runs WAAPI circular clip-path reveal
+    // Same-polarity switch keeps themeSnap locked (never overwrites with 220ms themeSwitching lag)
+    document.documentElement.dataset.themeSnap = '1';
+    applyAppearanceToDocument({ ...DEFAULT_APPEARANCE, themeId: 'whale', transitionMs: 280 });
+    expect(document.documentElement.dataset.themeSnap).toBe('1');
+    expect(document.documentElement.dataset.themeSwitching).toBe('0');
+    document.documentElement.dataset.themeSnap = '0';
+
+    // Mobile idle helper warms all 8 portrait preset wallpapers into the LRU cache
+    await preloadAllMobilePresetWallpapers(300);
+    expect(isWallpaperDecoded('./backgrounds/mobile/whale-mobile.jpg')).toBe(true);
+    expect(isWallpaperDecoded('./backgrounds/mobile/saltblue-mobile.jpg')).toBe(true);
+
+    // 2. Desktop viewport: ALSO uses unified zero-stall GPU <canvas> radial-ripple (zero startViewTransition cold freeze!)
     vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
       matches: false,
       media: query,
@@ -299,6 +329,12 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
       dispatchEvent: vi.fn(),
     }));
 
+    // Desktop preset preheater warms all 8 desktop assets (including night-cosmos.svg) into LRU cache
+    await preloadAllPresetWallpapers(false, 300, ['./backgrounds/journal-bookmark.jpg', './backgrounds/night-cosmos.svg']);
+    expect(isWallpaperDecoded('./backgrounds/night-cosmos.svg')).toBe(true);
+    expect(isWallpaperDecoded('./backgrounds/night-whale.jpg')).toBe(true);
+    expect(isWallpaperDecoded('./backgrounds/salt-blue.jpg')).toBe(true);
+
     const desktopCommit = vi.fn();
     await runThemeSwitchTransition({
       currentAppearance: { ...DEFAULT_APPEARANCE, themeId: 'cosmos', transitionMs: 280 },
@@ -307,13 +343,14 @@ describe('v3.3.1 — Unified Mobile & Desktop Circular View Transition (Zero Vei
       commit: desktopCommit,
     });
 
-    expect(startVtSpy).toHaveBeenCalledTimes(1);
+    expect(startVtSpy).not.toHaveBeenCalled();
+    expect(prepareSpy).not.toHaveBeenCalled();
     expect(desktopCommit).toHaveBeenCalledTimes(1);
-    expect(animateSpy).toHaveBeenCalledTimes(1);
-    const [, animOpts] = animateSpy.mock.calls[0] as unknown as [unknown, { duration: number; pseudoElement: string }];
-    expect(animOpts.pseudoElement).toBe('::view-transition-new(root)');
-    expect(animOpts.duration).toBe(computeThemeRippleDurationMs(280, false));
-    expect(document.documentElement.dataset.themeVt).toBe('0');
+    const desktopOrigin = consumeLastThemeTransitionOrigin(2000);
+    expect(desktopOrigin).not.toBeNull();
+    expect(desktopOrigin?.x).toBe(1180);
+    expect(desktopOrigin?.y).toBe(32);
+    expect(computeThemeRippleDurationMs(280, false)).toBe(340);
     expect(document.documentElement.dataset.themeVeil).toBeUndefined();
 
     registerWallpaperUnderlayPreparer(null);
@@ -395,6 +432,15 @@ describe('v3.3.0 Batch 1 — Decoupled Feynman Frosted Glass Tokens & Appearance
     expect([0, 25, 50, 75, 100].map((v) => computeFrostedGlassTokens(v, 'soft', false).blurPx)).toEqual([
       3, 6, 10, 14, 16,
     ]);
+    expect([0, 25, 50, 75, 100].map((v) => computeFrostedGlassTokens(v, 'soft', false).chromeAlphaPct)).toEqual([
+      16, 26, 36, 45, 54,
+    ]);
+    expect([0, 25, 50, 75, 100].map((v) => computeFrostedGlassTokens(v, 'rich', false).chromeAlphaPct)).toEqual([
+      18, 29, 40, 50, 60,
+    ]);
+    expect([0, 25, 50, 75, 100].map((v) => computeFrostedGlassTokens(v, 'off', false).chromeAlphaPct)).toEqual([
+      14, 25, 36, 46, 56,
+    ]);
     expect([0, 25, 50, 75, 100].map((v) => computeFrostedGlassTokens(v, 'rich', false).cardAlphaPct)).toEqual([
       1, 18, 42, 70, 96,
     ]);
@@ -427,6 +473,11 @@ describe('v3.3.0 Batch 1 — Decoupled Feynman Frosted Glass Tokens & Appearance
     expect(computeMotionDurationTokens(480, true)).toEqual({ sheetMs: 320, modalMs: 260, popoverMs: 200 });
     expect(computeMotionDurationTokens(680, true)).toEqual({ sheetMs: 420, modalMs: 340, popoverMs: 260 });
     expect(computeMotionDurationTokens(680, false)).toEqual({ sheetMs: 0, modalMs: 0, popoverMs: 0 });
+
+    expect(computePageTransitionTiming(280, true, false)).toEqual({ enterSec: 0.22, exitSec: 0.16, distancePx: 28 });
+    expect(computePageTransitionTiming(480, true, true)).toEqual({ enterSec: 0.30, exitSec: 0.20, distancePx: 36 });
+    expect(computePageTransitionTiming(680, true, false)).toEqual({ enterSec: 0.38, exitSec: 0.24, distancePx: 28 });
+    expect(computePageTransitionTiming(680, false, true)).toEqual({ enterSec: 0, exitSec: 0, distancePx: 0 });
 
     const appearanceRich = {
       ...DEFAULT_APPEARANCE,
@@ -463,6 +514,7 @@ describe('v3.3.0 Batch 1 — Decoupled Feynman Frosted Glass Tokens & Appearance
     expect(root.dataset.frosted).toBe('soft');
     expect(root.dataset.ultraTransparent).toBe('1');
     expect(root.style.getPropertyValue('--frost-blur')).toBe('3px');
+    expect(root.style.getPropertyValue('--chrome-alpha-pct')).toBe('16%');
     expect(root.style.getPropertyValue('--bg-veil-opacity')).toBe('0');
     expect(root.style.getPropertyValue('--card-alpha-pct')).toBe('0%');
     expect(root.style.getPropertyValue('--motion-sheet-ms')).toBe('0ms');
@@ -500,5 +552,145 @@ describe('v3.3.0 Batch 1 — Decoupled Feynman Frosted Glass Tokens & Appearance
     });
     host.remove();
     document.documentElement.dataset.ambient = '1';
+  });
+
+  it('keeps PageTransitionPane wrapper free of transform/opacity Backdrop Roots while passing directional CSS tokens', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        React.createElement(
+          AnimatePresence,
+          { initial: false },
+          React.createElement(
+            PageTransitionPane,
+            {
+              key: 'tab-explore',
+              className: 'wl-view-enter',
+              dir: 'forward',
+              kind: 'tab',
+              animated: true,
+              enterMs: 300,
+              exitMs: 200,
+              travelPx: 36,
+            },
+            React.createElement('div', { className: 'wl-card' }, 'explore')
+          )
+        )
+      );
+    });
+
+    const stage = host.querySelector('.wl-view-enter') as HTMLElement | null;
+    expect(stage).not.toBeNull();
+    expect(stage?.dataset.stageState).toBe('enter');
+    expect(stage?.dataset.dir).toBe('forward');
+    expect(stage?.dataset.routeAnim).toBe('1');
+    expect(stage?.style.transform).toBe('');
+    expect(stage?.style.opacity).toBe('');
+    expect(stage?.style.getPropertyValue('--page-travel')).toBe('36px');
+    expect(stage?.style.getPropertyValue('--page-enter-ms')).toBe('300ms');
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it('guarantees TransitionStage unmounts exited views even across rapid Q2 -> Q1 -> Settings bursts containing SpringPillBg', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    const renderKey = (stageKey: string, label: string) =>
+      React.createElement(
+        TransitionStage,
+        {
+          stageKey,
+          className: 'wl-view-enter',
+          dir: 'forward',
+          kind: 'tab',
+          animated: true,
+          exitAnimated: true,
+          enterMs: 120,
+          exitMs: 80,
+          travelPx: 24,
+        },
+        React.createElement(
+          'div',
+          { className: 'wl-study-shell', 'data-view': label },
+          React.createElement(SpringPillBg, { layoutId: 'wl-study-mobile-pane-bg' }),
+          label
+        )
+      );
+
+    await act(async () => {
+      root.render(renderKey('study:m1:q2', 'Q2'));
+    });
+    await act(async () => {
+      root.render(renderKey('study:m1:q1', 'Q1'));
+    });
+    // Rapid second jump mid-exit (exact sequence that deadlocked AnimatePresence + layoutId!)
+    await act(async () => {
+      root.render(renderKey('settings', 'Settings'));
+    });
+
+    // At most 1 exiting + 1 entering pane ever exists mid-flight (never 3 stacked ghost pages!)
+    expect(host.querySelectorAll('.wl-view-enter').length).toBeLessThanOrEqual(2);
+
+    // After exitMs + buffer, exiting pane is 100% deterministically unmounted
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 180));
+    });
+    const finalStages = host.querySelectorAll('.wl-view-enter');
+    expect(finalStages.length).toBe(1);
+    expect((finalStages[0] as HTMLElement).dataset.stageState).toBe('enter');
+    expect(finalStages[0].textContent).toContain('Settings');
+    expect(host.querySelector('[data-view="Q1"]')).toBeNull();
+    expect(host.querySelector('[data-view="Q2"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+  });
+
+  it('preserves manual card drag order across pinned/unpinned groups, mental models, and filtered subsets', () => {
+    const items = [
+      { id: 'a', pinned: true, pinnedAt: 100, manualOrder: 1, updatedAt: 500 },
+      { id: 'b', pinned: true, pinnedAt: 50, manualOrder: 0, updatedAt: 400 },
+      { id: 'c', pinned: false, manualOrder: 2, updatedAt: 900 },
+      { id: 'd', pinned: false, manualOrder: 0, updatedAt: 100 },
+      { id: 'newItem', pinned: false, updatedAt: 1000 },
+    ];
+    expect(sortTasksByPinnedAndRecent(items).map((x) => x.id)).toEqual(['b', 'a', 'newItem', 'd', 'c']);
+
+    const models = [
+      { id: 'm1', createdAt: 500, manualOrder: 2 },
+      { id: 'm2', createdAt: 100, manualOrder: 0 },
+      { id: 'm3', createdAt: 300, manualOrder: 1 },
+      { id: 'mNew', createdAt: 900 },
+    ];
+    expect(sortMentalModels(models).map((m) => m.id)).toEqual(['mNew', 'm2', 'm3', 'm1']);
+
+    // Subset reorder (e.g. HomePage top-3 preview or ModelsPage filtered category) preserves non-visible slots
+    expect(mergeReorderedSubsetIds(['m0', 'm1', 'm2', 'm3', 'm4', 'm5'], ['m5', 'm0', 'm2'])).toEqual([
+      'm5',
+      'm1',
+      'm0',
+      'm3',
+      'm4',
+      'm2',
+    ]);
+  });
+
+  it('keeps dark-mode material meta tags backed by high-contrast surfaces and mobile settings header inset', () => {
+    const themeCss = fs.readFileSync(path.resolve(process.cwd(), 'src/styles/theme.css'), 'utf8');
+    const materialSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/MaterialPage.tsx'), 'utf8');
+
+    expect(materialSrc).toContain('className="wl-material-meta-tags"');
+    expect(themeCss).toMatch(/\[data-dark='1'\]\s+\.wl-material-meta-tags\s+\.wl-tag\.ok\s*\{[\s\S]*?var\(--paper\)[\s\S]*?92%/);
+    expect(themeCss).toMatch(/@media\s*\(max-width:\s*860px\)\s*\{[\s\S]*?\.wl-settings-page-head\s*\{[\s\S]*?padding:\s*4px\s+10px\s+0;/);
   });
 });

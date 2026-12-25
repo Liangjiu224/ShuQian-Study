@@ -1086,6 +1086,12 @@ export interface MotionDurationTokens {
   popoverMs: number;
 }
 
+export interface PageTransitionTiming {
+  enterSec: number;
+  exitSec: number;
+  distancePx: number;
+}
+
 /**
  * Derives unified site-wide animation durations from the user's transition cadence (280 / 480 / 680ms).
  * Collapses cleanly to 0ms when ambientMotion is disabled or prefers-reduced-motion is active.
@@ -1107,6 +1113,28 @@ export function computeMotionDurationTokens(
 }
 
 /**
+ * Derives directional page & sub-view transition timing synchronized with transitionMs (280 / 480 / 680ms).
+ * Guarantees crisp, responsive deceleration without sluggishness and collapses cleanly when motion is off.
+ */
+export function computePageTransitionTiming(
+  transitionMs: PageTransitionMs = 680,
+  allowMotion = true,
+  isMobile = false
+): PageTransitionTiming {
+  if (!allowMotion) {
+    return { enterSec: 0, exitSec: 0, distancePx: 0 };
+  }
+  const distancePx = isMobile ? 36 : 28;
+  if (transitionMs <= 280) {
+    return { enterSec: 0.22, exitSec: 0.16, distancePx };
+  }
+  if (transitionMs <= 480) {
+    return { enterSec: 0.30, exitSec: 0.20, distancePx };
+  }
+  return { enterSec: 0.38, exitSec: 0.24, distancePx };
+}
+
+/**
  * Computes circular View Transition reveal duration linked to transitionMs.
  * Mobile starts slightly gentler (360ms+) so full-height portrait reveals feel effortless.
  */
@@ -1115,13 +1143,46 @@ export function computeThemeRippleDurationMs(
   isMobile = false
 ): number {
   if (isMobile) {
-    if (transitionMs <= 280) return 360;
-    if (transitionMs <= 480) return 420;
-    return 500;
+    if (transitionMs <= 280) return 420;
+    if (transitionMs <= 480) return 520;
+    return 620;
   }
   if (transitionMs <= 280) return 340;
   if (transitionMs <= 480) return 420;
   return 520;
+}
+
+export interface ThemeTransitionOriginSnapshot {
+  x: number;
+  y: number;
+  vw: number;
+  vh: number;
+  at: number;
+}
+
+let lastThemeTransitionOrigin: ThemeTransitionOriginSnapshot | null = null;
+
+export function recordThemeTransitionOrigin(
+  origin: { x: number; y: number },
+  viewport?: { width: number; height: number }
+): void {
+  const vw = viewport?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 390);
+  const vh = viewport?.height ?? (typeof window !== 'undefined' ? window.innerHeight : 844);
+  lastThemeTransitionOrigin = {
+    x: origin.x,
+    y: origin.y,
+    vw: Math.max(1, vw),
+    vh: Math.max(1, vh),
+    at: Date.now(),
+  };
+}
+
+export function consumeLastThemeTransitionOrigin(maxAgeMs = 2000): ThemeTransitionOriginSnapshot | null {
+  const snap = lastThemeTransitionOrigin;
+  lastThemeTransitionOrigin = null;
+  if (!snap) return null;
+  if (Date.now() - snap.at > maxAgeMs) return null;
+  return snap;
 }
 
 function interpolatePiecewiseCurve(value: number, knots: ReadonlyArray<readonly [number, number]>): number {
@@ -1179,9 +1240,16 @@ export interface FrostedGlassTokens {
   cardAlphaPct: number;
   paneAlphaPct: number;
   topbarAlphaPct: number;
+  chromeAlphaPct: number;
   controlAlphaPct: number;
   veilOpacity: number;
 }
+
+// Pale-silver chrome bar opacity ceiling capped at the ~50%-slider translucent frosted look (54%-60% max at 100%)
+// so top/bottom navigation bars always preserve layered tonal separation & glass depth against main cards.
+const OFF_CHROME_KNOTS = [[0, 14], [25, 25], [50, 36], [75, 46], [100, 56]] as const;
+const SOFT_CHROME_KNOTS = [[0, 16], [25, 26], [50, 36], [75, 45], [100, 54]] as const;
+const RICH_CHROME_KNOTS = [[0, 18], [25, 29], [50, 40], [75, 50], [100, 60]] as const;
 
 const SOFT_CARD_KNOTS = [[0, 0], [25, 15], [50, 38], [75, 66], [100, 94]] as const;
 const SOFT_PANE_KNOTS = [[0, 0], [25, 12], [50, 34], [75, 60], [100, 88]] as const;
@@ -1226,6 +1294,7 @@ export function computeFrostedGlassTokens(
       cardAlphaPct: base.readingAlpha,
       paneAlphaPct: base.paneAlpha,
       topbarAlphaPct: base.glassAlpha,
+      chromeAlphaPct: Math.round(interpolatePiecewiseCurve(clamped, OFF_CHROME_KNOTS)),
       controlAlphaPct: base.controlAlpha,
       veilOpacity: base.veilOpacity,
     };
@@ -1241,6 +1310,7 @@ export function computeFrostedGlassTokens(
       cardAlphaPct: Math.min(98, Math.round(interpolatePiecewiseCurve(clamped, RICH_CARD_KNOTS)) + darkBoost),
       paneAlphaPct: Math.min(94, Math.round(interpolatePiecewiseCurve(clamped, RICH_PANE_KNOTS)) + darkBoost),
       topbarAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, RICH_TOPBAR_KNOTS)) + darkBoost),
+      chromeAlphaPct: Math.min(62, Math.round(interpolatePiecewiseCurve(clamped, RICH_CHROME_KNOTS)) + darkBoost),
       controlAlphaPct: Math.min(98, Math.round(interpolatePiecewiseCurve(clamped, RICH_CONTROL_KNOTS))),
       veilOpacity: clamped === 0 ? 0 : Number(interpolatePiecewiseCurve(clamped, RICH_VEIL_KNOTS).toFixed(2)),
     };
@@ -1254,24 +1324,118 @@ export function computeFrostedGlassTokens(
     cardAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, SOFT_CARD_KNOTS)) + darkBoost),
     paneAlphaPct: Math.min(92, Math.round(interpolatePiecewiseCurve(clamped, SOFT_PANE_KNOTS)) + darkBoost),
     topbarAlphaPct: Math.min(94, Math.round(interpolatePiecewiseCurve(clamped, SOFT_TOPBAR_KNOTS)) + darkBoost),
+    chromeAlphaPct: Math.min(58, Math.round(interpolatePiecewiseCurve(clamped, SOFT_CHROME_KNOTS)) + darkBoost),
     controlAlphaPct: Math.min(96, Math.round(interpolatePiecewiseCurve(clamped, SOFT_CONTROL_KNOTS))),
     veilOpacity: clamped === 0 ? 0 : Number(interpolatePiecewiseCurve(clamped, SOFT_VEIL_KNOTS).toFixed(2)),
   };
 }
 
-const MAX_DECODED_WALLPAPERS = 12;
+const MAX_DECODED_WALLPAPERS = 16;
+const MAX_DESKTOP_RASTER_SURFACES = 8;
 const decodedWallpaperCache = new Map<string, HTMLImageElement | null>();
+const rasterizedWallpaperCache = new Map<string, HTMLCanvasElement>();
 const pendingWallpaperLoads = new Map<string, Promise<boolean>>();
+let activeThemeTransitionUntil = 0;
+
+function isSvgWallpaperSrc(src: string): boolean {
+  const lower = src.toLowerCase();
+  return lower.endsWith('.svg') || lower.includes('.svg?') || lower.startsWith('data:image/svg+xml');
+}
+
+function computeDesktopSurfaceTargetSize(): { cw: number; ch: number } | null {
+  if (typeof window === 'undefined') return null;
+  if (isMobileNative() || Boolean(window.matchMedia?.('(max-width: 760px)').matches)) return null;
+  const vw = Math.max(1, window.innerWidth || 1280);
+  const vh = Math.max(1, window.innerHeight || 800);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const rawW = Math.round(vw * dpr);
+  const rawH = Math.round(vh * dpr);
+  const scaleDown = Math.min(1, 1920 / Math.max(rawW, rawH));
+  return {
+    cw: Math.max(1, Math.round(rawW * scaleDown)),
+    ch: Math.max(1, Math.round(rawH * scaleDown)),
+  };
+}
+
+/**
+ * Uploads decoded wallpaper pixels into a GPU-backed offscreen <canvas> ahead of time:
+ * - Always pre-rasterizes SVG wallpapers (e.g. night-cosmos.svg) once to eliminate first-draw SVG lag.
+ * - On Desktop viewports, also pre-blits preset JPG wallpapers to exact viewport cover dimensions
+ *   so GPU VRAM texture upload happens during idle warmup instead of stalling Click #1.
+ */
+function preRasterizeWallpaperSurface(src: string, img: HTMLImageElement | null): void {
+  if (!img || typeof document === 'undefined') return;
+  const natW = img.naturalWidth || 0;
+  const natH = img.naturalHeight || 0;
+  if (!natW || !natH) return;
+
+  const isSvg = isSvgWallpaperSrc(src);
+  const desktopSize = computeDesktopSurfaceTargetSize();
+  if (!isSvg && !desktopSize) return;
+
+  const existing = rasterizedWallpaperCache.get(src);
+  const targetW = desktopSize ? desktopSize.cw : Math.min(1920, natW);
+  const targetH = desktopSize ? desktopSize.ch : Math.min(1080, natH);
+  if (existing && existing.width === targetW && existing.height === targetH) return;
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext?.('2d', { alpha: false }) || canvas.getContext?.('2d');
+    if (!ctx) return;
+
+    const imgRatio = natW / natH;
+    const dstRatio = targetW / targetH;
+    let sx = 0;
+    let sy = 0;
+    let sw = natW;
+    let sh = natH;
+    if (imgRatio > dstRatio) {
+      sw = natH * dstRatio;
+      sx = (natW - sw) * 0.5;
+    } else {
+      sh = natW / dstRatio;
+      sy = (natH - sh) * 0.5;
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH);
+
+    if (rasterizedWallpaperCache.has(src)) {
+      rasterizedWallpaperCache.delete(src);
+    }
+    rasterizedWallpaperCache.set(src, canvas);
+    while (rasterizedWallpaperCache.size > MAX_DESKTOP_RASTER_SURFACES) {
+      const oldest = rasterizedWallpaperCache.keys().next().value;
+      if (oldest === undefined) break;
+      rasterizedWallpaperCache.delete(oldest);
+    }
+  } catch {
+    // Non-fatal in headless/jsdom environments
+  }
+}
 
 function rememberDecodedWallpaper(src: string, img: HTMLImageElement | null): void {
   if (decodedWallpaperCache.has(src)) {
     decodedWallpaperCache.delete(src);
   }
   decodedWallpaperCache.set(src, img);
+  const remain = activeThemeTransitionUntil - Date.now();
+  if (remain > 0) {
+    globalThis.setTimeout(() => {
+      if (decodedWallpaperCache.get(src) === img) {
+        preRasterizeWallpaperSurface(src, img);
+      }
+    }, Math.min(remain + 60, 900));
+  } else {
+    preRasterizeWallpaperSurface(src, img);
+  }
   while (decodedWallpaperCache.size > MAX_DECODED_WALLPAPERS) {
     const oldestKey = decodedWallpaperCache.keys().next().value;
     if (oldestKey === undefined) break;
     decodedWallpaperCache.delete(oldestKey);
+    rasterizedWallpaperCache.delete(oldestKey);
   }
 }
 
@@ -1288,13 +1452,82 @@ export function getCachedWallpaperImage(src: string): HTMLImageElement | null {
   return img;
 }
 
+export function getCachedWallpaperDrawable(src: string): HTMLCanvasElement | HTMLImageElement | null {
+  if (!src) return null;
+  const raster = rasterizedWallpaperCache.get(src);
+  if (raster && raster.width > 0 && raster.height > 0) {
+    if (decodedWallpaperCache.has(src)) {
+      const img = decodedWallpaperCache.get(src) ?? null;
+      decodedWallpaperCache.delete(src);
+      decodedWallpaperCache.set(src, img);
+    }
+    return raster;
+  }
+  return getCachedWallpaperImage(src);
+}
+
 export function getWallpaperDecodeCacheSize(): number {
   return decodedWallpaperCache.size;
 }
 
 export function resetWallpaperDecodeCache(): void {
   decodedWallpaperCache.clear();
+  rasterizedWallpaperCache.clear();
   pendingWallpaperLoads.clear();
+}
+
+/**
+ * Quietly pre-decodes all 8 preset wallpapers for the current form factor into the LRU cache
+ * (including pre-rasterizing SVG filters like night-cosmos.svg once into a flat GPU bitmap)
+ * so BOTH desktop and mobile theme switches start on frame 0 with zero decode/raster stall.
+ */
+export function preloadAllPresetWallpapers(
+  portraitMobile = false,
+  timeoutPerImageMs = 1500,
+  priorityUrls: string[] = []
+): Promise<void> {
+  const allUrls = THEME_PRESETS.map((p) => (portraitMobile ? p.mobileBgImage || p.bgImage : p.bgImage)).filter(
+    (u): u is string => Boolean(u)
+  );
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const u of [...priorityUrls, ...allUrls]) {
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    ordered.push(u);
+  }
+  if (portraitMobile) {
+    return Promise.all(ordered.map((u) => preloadAndDecodeWallpaper(u, timeoutPerImageMs))).then(() => undefined);
+  }
+  // On desktop (~3.1 MB total across 8 high-res assets), warm priority themes immediately,
+  // then gently stagger the rest 1-by-1 yielding whenever a live theme transition is animating.
+  const priorityCount = Math.min(2, ordered.length);
+  const firstWave = ordered.slice(0, priorityCount);
+  const restWave = ordered.slice(priorityCount);
+  const waitIfTransitionActive = async () => {
+    const remain = activeThemeTransitionUntil - Date.now();
+    if (remain > 0) {
+      await new Promise<void>((r) => globalThis.setTimeout(r, Math.min(remain + 40, 800)));
+    }
+  };
+  return Promise.all(firstWave.map((u) => preloadAndDecodeWallpaper(u, timeoutPerImageMs)))
+    .then(async () => {
+      for (const u of restWave) {
+        if (isWallpaperDecoded(u)) continue;
+        await waitIfTransitionActive();
+        await preloadAndDecodeWallpaper(u, timeoutPerImageMs);
+        await new Promise<void>((r) => globalThis.setTimeout(r, 90));
+      }
+    })
+    .then(() => undefined);
+}
+
+/**
+ * Quietly pre-decodes all 8 portrait mobile preset wallpapers (~960 KB total) into the LRU cache
+ * so mobile theme switches draw synchronously on frame 0 with zero texture-upload delay.
+ */
+export function preloadAllMobilePresetWallpapers(timeoutPerImageMs = 1400): Promise<void> {
+  return preloadAllPresetWallpapers(true, timeoutPerImageMs);
 }
 
 /**
@@ -1490,14 +1723,15 @@ export async function prepareWallpaperUnderlay(url: string, timeoutMs = 450): Pr
 let themeSwitchNonce = 0;
 
 /**
- * Scheme 4A Theme Transition Engine:
- * - Always pre-decodes target wallpaper into LRU strong-ref cache AND pre-mounts it in the live
- *   underlay <img> slot so its GPU texture is 100% rasterized BEFORE palette tokens flip.
- * - Desktop: WAAPI circular clip-path View Transition from click origin, with all CSS transitions
- *   frozen (`data-theme-vt='1'`) so the new snapshot never captures mid-transition colors or empty bg.
- * - Mobile (Android WebView): bypasses Skia-tearing `startViewTransition` + `clip-path` completely;
- *   performs atomic palette snap (`data-theme-snap='1'`) paired with immediate frame-0 GPU `opacity`
- *   fade-out (260ms) of the outgoing top <img> over the already-painted underlay <img>.
+ * Unified Desktop + Mobile Zero-Stall GPU Canvas Theme Transition Engine:
+ * - Pre-decodes target wallpaper into LRU strong-ref cache (and pre-rasterizes SVG filters once)
+ *   so warm switches have 0ms async wait before committing.
+ * - Skips Chromium `document.startViewTransition` (whose cold-start offscreen GPU render-target
+ *   allocation + backdrop-filter double-rasterization caused 75–432ms Click #1 freezes on Desktop
+ *   and Skia tile tearing on Android WebView).
+ * - Flips UI tokens atomically in 1 frame (`data-theme-snap='1'`) while the permanent GPU `<canvas>`
+ *   renders a silky 60fps expanding radial-ripple + luminous wave halo from the exact click/tap origin,
+ *   refracted live behind frosted glass cards.
  */
 export async function runThemeSwitchTransition(params: {
   currentAppearance?: AppearanceSettings;
@@ -1516,6 +1750,9 @@ export async function runThemeSwitchTransition(params: {
   const root = document.documentElement;
   const curEff = normalizeAppearance(currentAppearance);
   const nextEff = normalizeAppearance(nextAppearance);
+  // Capture click/touch coordinates or button rect center synchronously BEFORE any await,
+  // because React clears SyntheticEvent.currentTarget once the event handler yields.
+  const capturedOrigin = extractThemeClickOrigin(event);
   const reduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const allowMotion = curEff.ambientMotion !== false && nextEff.ambientMotion !== false && !reduced;
 
@@ -1526,102 +1763,32 @@ export async function runThemeSwitchTransition(params: {
   }
 
   const isMobile = isMobileNative() || Boolean(window.matchMedia?.('(max-width: 760px)').matches);
+  const rippleDurationMs = computeThemeRippleDurationMs(nextEff.transitionMs, isMobile);
+  activeThemeTransitionUntil = Date.now() + rippleDurationMs + 140;
   const targetUrl = resolveTargetWallpaperUrl(nextEff);
-  await preloadAndDecodeWallpaper(targetUrl, isMobile ? 800 : 600);
-  if (nonce !== themeSwitchNonce) return;
-
-  if (targetUrl) {
-    await prepareWallpaperUnderlay(targetUrl, isMobile ? 480 : 320);
+  // Synchronous zero-wait fast path when wallpaper is already preheated in LRU cache!
+  if (targetUrl && !isWallpaperDecoded(targetUrl)) {
+    await preloadAndDecodeWallpaper(targetUrl, isMobile ? 800 : 650);
     if (nonce !== themeSwitchNonce) return;
   }
 
-  type ViewTransitionLike = {
-    ready?: Promise<void>;
-    finished: Promise<void>;
-  };
-  type ViewTransitionDoc = Document & {
-    startViewTransition?: (cb: () => void) => ViewTransitionLike;
-  };
-  const vtDoc = document as ViewTransitionDoc;
-
-  if (!isMobile && typeof vtDoc.startViewTransition === 'function') {
-    const origin = extractThemeClickOrigin(event);
-    const radius = computeThemeRippleRadius(origin.x, origin.y, window.innerWidth, window.innerHeight);
-    const duration = computeThemeRippleDurationMs(nextEff.transitionMs, false);
-    root.style.setProperty('--vt-x', `${origin.x}px`);
-    root.style.setProperty('--vt-y', `${origin.y}px`);
-    root.style.setProperty('--vt-r', `${radius}px`);
-    root.style.setProperty('--vt-duration', `${duration}ms`);
-    root.dataset.themeVt = '1';
-    try {
-      const vt = vtDoc.startViewTransition(() => {
-        flushSync(() => {
-          commit();
-          applyAppearanceToDocument(nextEff);
-        });
-      });
-      const readyAnim = vt.ready
-        ? vt.ready
-            .then(() => {
-              if (typeof root.animate === 'function') {
-                try {
-                  root.animate(
-                    {
-                      clipPath: [
-                        `circle(0px at ${origin.x}px ${origin.y}px)`,
-                        `circle(${radius}px at ${origin.x}px ${origin.y}px)`,
-                      ],
-                    },
-                    {
-                      duration,
-                      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                      pseudoElement: '::view-transition-new(root)',
-                      fill: 'both',
-                    }
-                  );
-                } catch {
-                  // Pseudo-element WAAPI fallback handled by CSS variables if unsupported
-                }
-              }
-            })
-            .catch(() => {})
-        : Promise.resolve();
-      await Promise.all([readyAnim, vt.finished.catch(() => {})]);
-      return;
-    } catch {
-      // Fall through cleanly to real <img> top-layer fade-out fallback
-    } finally {
-      if (nonce === themeSwitchNonce) {
-        root.dataset.themeVt = '0';
-      }
-    }
-  }
-
-  // Mobile zero-tear path (and legacy desktop fallback):
-  // Snap UI tokens atomically in one frame while the pre-mounted underlay <img> is revealed by
-  // pure GPU opacity fade-out of the top <img> (zero Skia tile tear, zero blank card dropout).
-  if (isMobile) {
-    root.dataset.themeSnap = '1';
-    flushSync(() => {
-      commit();
-      applyAppearanceToDocument(nextEff);
-    });
-    if (typeof requestAnimationFrame === 'function') {
+  recordThemeTransitionOrigin(capturedOrigin, { width: window.innerWidth, height: window.innerHeight });
+  root.dataset.themeSnap = '1';
+  flushSync(() => {
+    commit();
+    applyAppearanceToDocument(nextEff);
+  });
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (nonce === themeSwitchNonce) {
-            root.dataset.themeSnap = '0';
-          }
-        });
+        if (nonce === themeSwitchNonce) {
+          root.dataset.themeSnap = '0';
+        }
       });
-    } else {
-      root.dataset.themeSnap = '0';
-    }
-    return;
+    });
+  } else {
+    root.dataset.themeSnap = '0';
   }
-
-  commit();
-  applyAppearanceToDocument(nextEff);
 }
 
 export function applyAppearanceToDocument(appearance?: AppearanceSettings): void {
@@ -1684,14 +1851,23 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   const themeSig = `${effective.themeId}|${effective.activeCustomThemeId || ''}|${vars.paper}|${vars.sheet}|${vars.accent}|${vars.ink}|${vars.ruleBold}|${effective.themeId === 'custom' && effective.customBgDataUrl ? '1' : '0'}`;
   const polarityFlipped = lastAppliedDark !== null && lastAppliedDark !== dark;
   const viewTransitionActive = root.dataset.themeVt === '1';
+  const mobileSnapLocked = root.dataset.themeSnap === '1';
 
   if (viewTransitionActive) {
     if (themeSwitchTimer) {
       clearTimeout(themeSwitchTimer);
       themeSwitchTimer = null;
     }
-    root.dataset.themeSwitching = '0';
-    root.dataset.themeSnap = '0';
+    if (root.dataset.themeSwitching !== '0') root.dataset.themeSwitching = '0';
+    if (root.dataset.themeSnap !== '0') root.dataset.themeSnap = '0';
+  } else if (mobileSnapLocked) {
+    // Preserve atomic mobile snap lock (even across same-polarity theme switches) so Android WebView
+    // never turns on 220ms CSS color transitions over backdrop-filter layers and causes delayed color jumps.
+    if (themeSwitchTimer) {
+      clearTimeout(themeSwitchTimer);
+      themeSwitchTimer = null;
+    }
+    if (root.dataset.themeSwitching !== '0') root.dataset.themeSwitching = '0';
   } else if (polarityFlipped) {
     // Crossing day <-> night: snap all text/surface tokens atomically in one frame
     // to prevent white-on-light transient contrast mismatch while background art still cross-fades.
@@ -1699,8 +1875,8 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
       clearTimeout(themeSwitchTimer);
       themeSwitchTimer = null;
     }
-    root.dataset.themeSwitching = '0';
-    root.dataset.themeSnap = '1';
+    if (root.dataset.themeSwitching !== '0') root.dataset.themeSwitching = '0';
+    if (root.dataset.themeSnap !== '1') root.dataset.themeSnap = '1';
     if (typeof requestAnimationFrame === 'function') {
       if (themeSnapRaf1 !== null) cancelAnimationFrame(themeSnapRaf1);
       if (themeSnapRaf2 !== null) cancelAnimationFrame(themeSnapRaf2);
@@ -1715,8 +1891,8 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
       root.dataset.themeSnap = '0';
     }
   } else if (lastAppliedThemeSig && lastAppliedThemeSig !== themeSig) {
-    root.dataset.themeSnap = '0';
-    root.dataset.themeSwitching = '1';
+    if (root.dataset.themeSnap !== '0') root.dataset.themeSnap = '0';
+    if (root.dataset.themeSwitching !== '1') root.dataset.themeSwitching = '1';
     if (themeSwitchTimer) clearTimeout(themeSwitchTimer);
     themeSwitchTimer = setTimeout(() => {
       root.dataset.themeSwitching = '0';
@@ -1726,6 +1902,17 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   lastAppliedThemeSig = themeSig;
   lastAppliedFullSig = fullSig;
   lastAppliedDark = dark;
+
+  const setRootVar = (prop: string, value: string) => {
+    if (root.style.getPropertyValue(prop) !== value) {
+      root.style.setProperty(prop, value);
+    }
+  };
+  const setRootData = (key: keyof DOMStringMap, value: string) => {
+    if (root.dataset[key] !== value) {
+      root.dataset[key] = value;
+    }
+  };
 
   const inkTarget = dark ? '#FFFFFF' : '#0A0908';
   const resolvedInk =
@@ -1753,37 +1940,37 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
         ? mixHex(vars.ink3, resolvedInk2, 0.34)
         : vars.ink3;
 
-  root.style.setProperty('--paper', vars.paper);
-  root.style.setProperty('--paper-deep', vars.paperDeep);
-  root.style.setProperty('--sheet', vars.sheet);
-  root.style.setProperty('--sheet-hover', vars.sheetHover);
-  root.style.setProperty('--rule', vars.rule);
-  root.style.setProperty('--rule-soft', vars.ruleSoft);
-  root.style.setProperty('--rule-crisp', vars.ruleCrisp);
-  root.style.setProperty('--rule-bold', vars.ruleBold);
-  root.style.setProperty('--btn-border', vars.btnBorder);
-  root.style.setProperty('--ink', resolvedInk);
-  root.style.setProperty('--ink-2', resolvedInk2);
-  root.style.setProperty('--ink-3', resolvedInk3);
-  root.style.setProperty('--accent', vars.accent);
-  root.style.setProperty('--accent-hover', vars.accentHover);
-  root.style.setProperty('--accent-on', vars.accentOn);
-  root.style.setProperty('--accent-soft', vars.accentSoft);
-  root.style.setProperty('--accent-border', vars.accentBorder);
-  root.style.setProperty('--marker', vars.marker);
-  root.style.setProperty('--marker-soft', vars.markerSoft);
-  root.style.setProperty('--ok', vars.ok);
-  root.style.setProperty('--ok-soft', vars.okSoft);
-  root.style.setProperty('--ok-border', vars.okBorder);
-  root.style.setProperty('--err', vars.err);
-  root.style.setProperty('--err-soft', vars.errSoft);
-  root.style.setProperty('--err-border', vars.errBorder);
-  root.style.setProperty('--bg-glow-a', vars.glowA);
-  root.style.setProperty('--bg-glow-b', vars.glowB);
-  root.style.setProperty('--pattern-ink', vars.patternInk);
-  root.style.setProperty('--card-radius', cornerStyle === 'sharp' ? '0px' : vars.cardRadius);
-  root.style.setProperty('--card-shadow-theme', vars.cardShadow);
-  root.style.setProperty('--bg-veil', vars.veilCss);
+  setRootVar('--paper', vars.paper);
+  setRootVar('--paper-deep', vars.paperDeep);
+  setRootVar('--sheet', vars.sheet);
+  setRootVar('--sheet-hover', vars.sheetHover);
+  setRootVar('--rule', vars.rule);
+  setRootVar('--rule-soft', vars.ruleSoft);
+  setRootVar('--rule-crisp', vars.ruleCrisp);
+  setRootVar('--rule-bold', vars.ruleBold);
+  setRootVar('--btn-border', vars.btnBorder);
+  setRootVar('--ink', resolvedInk);
+  setRootVar('--ink-2', resolvedInk2);
+  setRootVar('--ink-3', resolvedInk3);
+  setRootVar('--accent', vars.accent);
+  setRootVar('--accent-hover', vars.accentHover);
+  setRootVar('--accent-on', vars.accentOn);
+  setRootVar('--accent-soft', vars.accentSoft);
+  setRootVar('--accent-border', vars.accentBorder);
+  setRootVar('--marker', vars.marker);
+  setRootVar('--marker-soft', vars.markerSoft);
+  setRootVar('--ok', vars.ok);
+  setRootVar('--ok-soft', vars.okSoft);
+  setRootVar('--ok-border', vars.okBorder);
+  setRootVar('--err', vars.err);
+  setRootVar('--err-soft', vars.errSoft);
+  setRootVar('--err-border', vars.errBorder);
+  setRootVar('--bg-glow-a', vars.glowA);
+  setRootVar('--bg-glow-b', vars.glowB);
+  setRootVar('--pattern-ink', vars.patternInk);
+  setRootVar('--card-radius', cornerStyle === 'sharp' ? '0px' : vars.cardRadius);
+  setRootVar('--card-shadow-theme', vars.cardShadow);
+  setRootVar('--bg-veil', vars.veilCss);
 
   const cardBw = edgeStyle === 'bold' ? '1.5px' : '1px';
   const cardEdge =
@@ -1791,54 +1978,55 @@ export function applyAppearanceToDocument(appearance?: AppearanceSettings): void
   const btnEdge =
     edgeStyle === 'soft' ? vars.rule : edgeStyle === 'crisp' ? vars.btnBorder : vars.ruleBold;
 
-  root.style.setProperty('--card-bw', cardBw);
-  root.style.setProperty('--card-edge', cardEdge);
-  root.style.setProperty('--btn-bw', cardBw);
-  root.style.setProperty('--btn-edge', btnEdge);
+  setRootVar('--card-bw', cardBw);
+  setRootVar('--card-edge', cardEdge);
+  setRootVar('--btn-bw', cardBw);
+  setRootVar('--btn-edge', btnEdge);
   const alphaTokens = computeCardAlphaTokens(rawCardAlpha);
   const frostTokens = computeFrostedGlassTokens(rawCardAlpha, frostedMode, dark);
-  root.style.setProperty('--fade-ms', `${effective.transitionMs || 680}ms`);
-  root.style.setProperty('--motion-sheet-ms', `${motionTokens.sheetMs}ms`);
-  root.style.setProperty('--motion-modal-ms', `${motionTokens.modalMs}ms`);
-  root.style.setProperty('--motion-popover-ms', `${motionTokens.popoverMs}ms`);
-  root.style.setProperty('--bg-opacity', (bgOpacityVal / 100).toFixed(2));
-  root.style.setProperty('--bg-veil-opacity', String(frostTokens.veilOpacity));
-  root.style.setProperty('--card-blur', `${frostTokens.blurPx}px`);
-  root.style.setProperty('--frost-blur', `${frostTokens.blurPx}px`);
-  root.style.setProperty('--frost-blur-mobile', `${frostTokens.mobileBlurPx}px`);
-  root.style.setProperty('--frost-saturate', `${frostTokens.saturatePct}%`);
-  root.style.setProperty('--card-alpha-pct', `${frostTokens.cardAlphaPct}%`);
-  root.style.setProperty('--card-alpha-pane-pct', `${frostTokens.paneAlphaPct}%`);
-  root.style.setProperty('--card-alpha-topbar-pct', `${frostTokens.topbarAlphaPct}%`);
-  root.style.setProperty('--card-alpha-control-pct', `${frostTokens.controlAlphaPct}%`);
+  setRootVar('--fade-ms', `${effective.transitionMs || 680}ms`);
+  setRootVar('--motion-sheet-ms', `${motionTokens.sheetMs}ms`);
+  setRootVar('--motion-modal-ms', `${motionTokens.modalMs}ms`);
+  setRootVar('--motion-popover-ms', `${motionTokens.popoverMs}ms`);
+  setRootVar('--bg-opacity', (bgOpacityVal / 100).toFixed(2));
+  setRootVar('--bg-veil-opacity', String(frostTokens.veilOpacity));
+  setRootVar('--card-blur', `${frostTokens.blurPx}px`);
+  setRootVar('--frost-blur', `${frostTokens.blurPx}px`);
+  setRootVar('--frost-blur-mobile', `${frostTokens.mobileBlurPx}px`);
+  setRootVar('--frost-saturate', `${frostTokens.saturatePct}%`);
+  setRootVar('--card-alpha-pct', `${frostTokens.cardAlphaPct}%`);
+  setRootVar('--card-alpha-pane-pct', `${frostTokens.paneAlphaPct}%`);
+  setRootVar('--card-alpha-topbar-pct', `${frostTokens.topbarAlphaPct}%`);
+  setRootVar('--chrome-alpha-pct', `${frostTokens.chromeAlphaPct}%`);
+  setRootVar('--card-alpha-control-pct', `${frostTokens.controlAlphaPct}%`);
 
   const scaleInfo = FONT_SCALES.find((f) => f.id === effective.fontScale) || FONT_SCALES[1];
-  root.style.setProperty('--font-base', `${scaleInfo.basePx}px`);
+  setRootVar('--font-base', `${scaleInfo.basePx}px`);
 
   const fontPreset =
     FONT_FAMILY_PRESETS.find((f) => f.id === effective.fontFamily) || FONT_FAMILY_PRESETS[0];
   if (fontPreset.webCssUrl) {
     ensureWebFontStylesheet(fontPreset.id, fontPreset.webCssUrl, fontPreset.fallbackWebCssUrl);
   }
-  root.style.setProperty('--font-sans', fontPreset.cssFamily);
+  setRootVar('--font-sans', fontPreset.cssFamily);
 
-  root.style.setProperty('--font-weight-body', String(bodyWeight));
-  root.style.setProperty('--font-weight-heading', String(Math.min(800, bodyWeight + 250)));
+  setRootVar('--font-weight-body', String(bodyWeight));
+  setRootVar('--font-weight-heading', String(Math.min(800, bodyWeight + 250)));
 
   const activePreset = getActiveThemePreset(effective.themeId);
   const hasPhotoArt = Boolean(effective.themeId === 'custom' ? effective.customBgDataUrl : activePreset?.bgImage);
 
-  root.lang = 'zh-CN';
-  root.dataset.theme = effective.themeId;
-  root.dataset.dark = dark ? '1' : '0';
-  root.dataset.ambient = effective.ambientMotion === false ? '0' : '1';
-  root.dataset.frosted = frostTokens.mode;
-  root.dataset.transparentCards = alphaTokens.transparentCards ? '1' : '0';
-  root.dataset.ultraTransparent = rawCardAlpha <= 20 ? '1' : '0';
-  root.dataset.edge = edgeStyle;
-  root.dataset.corners = cornerStyle;
-  root.dataset.contrast = contrastLevel;
-  root.dataset.uiLayout = effective.uiLayoutStyle || 'classic';
-  root.dataset.contentWidth = effective.contentWidth || 'wide';
-  root.dataset.hasArt = hasPhotoArt ? '1' : '0';
+  if (root.lang !== 'zh-CN') root.lang = 'zh-CN';
+  setRootData('theme', effective.themeId);
+  setRootData('dark', dark ? '1' : '0');
+  setRootData('ambient', effective.ambientMotion === false ? '0' : '1');
+  setRootData('frosted', frostTokens.mode);
+  setRootData('transparentCards', alphaTokens.transparentCards ? '1' : '0');
+  setRootData('ultraTransparent', rawCardAlpha <= 20 ? '1' : '0');
+  setRootData('edge', edgeStyle);
+  setRootData('corners', cornerStyle);
+  setRootData('contrast', contrastLevel);
+  setRootData('uiLayout', effective.uiLayoutStyle || 'classic');
+  setRootData('contentWidth', effective.contentWidth || 'wide');
+  setRootData('hasArt', hasPhotoArt ? '1' : '0');
 }

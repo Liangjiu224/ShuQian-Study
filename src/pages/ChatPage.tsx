@@ -1053,7 +1053,7 @@ export const ChatPage: React.FC<ChatPageProps> = ({
                 }
               }}
             >
-              <div className="wl-teach-inner">
+              <div key={activeChat?.id || 'new-chat'} className="wl-teach-inner wl-chat-thread-enter">
                 {!ready && (
                   <ApiQuickStartCard variant="compact" onOpenSettings={onOpenSettings} />
                 )}
